@@ -128,7 +128,8 @@ class IsAllowedMediaContent extends AbstractPlugin
      * Three independent criteria are checked:
      * 1. Visibility: public/private (handled by Omeka core before this module)
      * 2. Access level: free/reserved/protected/forbidden
-     * 3. Embargo: if under embargo, access is denied
+     * 3. Embargo: if under embargo, access is denied, or reserved when the
+     *    embargo is bypassed
      *
      * Accessibility and visibility are decorrelated, so, for example, a visitor
      * cannot see a private media or a public media with reserved content.
@@ -189,9 +190,15 @@ class IsAllowedMediaContent extends AbstractPlugin
         }
 
         // Check embargo (independent criterion, but rarer so checked after level).
-        // A resource under embargo is denied regardless of its access level.
-        if ($this->isUnderEmbargo($accessStatus)) {
-            return false;
+        // A resource under embargo is denied, unless the embargo is bypassed:
+        // then it is reserved to the users with rights.
+        if ($accessStatus->isUnderEmbargo()) {
+            if (!$this->settings->get('access_embargo_bypass')) {
+                return false;
+            }
+            if ($level === AccessStatus::FREE) {
+                $level = AccessStatus::RESERVED;
+            }
         }
 
         if ($level === AccessStatus::FREE) {
@@ -293,15 +300,6 @@ class IsAllowedMediaContent extends AbstractPlugin
             [$resourceId]
         );
         return $level && $level !== AccessStatus::FREE ? $level : null;
-    }
-
-    protected function isUnderEmbargo(AccessStatus $accessStatus): bool
-    {
-        $bypassEmbargo = (bool) $this->settings->get('access_embargo_bypass');
-        if ($bypassEmbargo) {
-            return false;
-        }
-        return (bool) $accessStatus->isUnderEmbargo();
     }
 
     protected function isResourceInReservedItemSets(?AbstractResourceEntityRepresentation $resource, string $mode): bool
