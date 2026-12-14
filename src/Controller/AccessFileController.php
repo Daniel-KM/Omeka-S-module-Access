@@ -218,65 +218,113 @@ class AccessFileController extends AbstractActionController
         if (!empty($_SERVER['HTTP_RANGE'])) {
             $requestHeaders[] = 'Range: ' . $_SERVER['HTTP_RANGE'];
         }
-        $context = stream_context_create(['http' => [
-            'header' => $requestHeaders,
-            'ignore_errors' => true,
-            'follow_location' => 1,
-        ]]);
-        $fp = @fopen($uri, 'rb', false, $context);
-        $remoteHeaders = $this->parseRemoteHeaders($http_response_header ?? []);
-        $status = $remoteHeaders[':status'] ?? 0;
-        if (!$fp || ($status !== 200 && $status !== 206)) {
+
+        /** @var \Laminas\Http\PhpEnvironment\Response $response */
+        $response = $this->getResponse();
+        $mediaType = $storageType === 'original' ? $media->mediaType() : 'image/jpeg';
+
+        // Send the headers once the status of the store is known.
+        $start = function (array $remoteHeaders) use ($response, $mediaType, $filename, $cache, $forceDownload): bool {
+            $status = $remoteHeaders[':status'] ?? 0;
+            if ($status !== 200 && $status !== 206) {
+                return false;
+            }
+            $response->setStatusCode($status);
+            $headers = $response->getHeaders()
+                ->addHeaderLine('Content-Type: ' . $mediaType)
+                ->addHeaderLine(sprintf('Content-Disposition: %s; filename="%s"', $forceDownload ? 'attachment' : 'inline', basename($filename)))
+                ->addHeaderLine('Accept-Ranges: bytes');
+            foreach (['content-length' => 'Content-Length', 'content-range' => 'Content-Range', 'last-modified' => 'Last-Modified'] as $key => $name) {
+                if (isset($remoteHeaders[$key])) {
+                    $headers->addHeaderLine($name . ': ' . $remoteHeaders[$key]);
+                }
+            }
+            $maxAge = $this->cacheMaxAge($cache);
+            $headers
+                ->addHeaderLine(sprintf('Cache-Control: %s, max-age=%d', $cache === 'public' ? 'public' : 'private', $maxAge))
+                ->addHeaderLine('Expires: ' . gmdate('D, d M Y H:i:s', time() + $maxAge) . ' GMT');
+            if (!headers_sent()) {
+                header_remove('Pragma');
+            }
+
+            // Fix deprecated warning in \Laminas\Http\PhpEnvironment\Response::sendHeaders() (l. 113).
+            $errorReporting = error_reporting();
+            error_reporting($errorReporting & ~E_DEPRECATED);
+            $response->sendHeaders();
+            error_reporting($errorReporting);
+
+            $response->setContent('');
+            while (ob_get_level()) {
+                ob_end_clean();
+            }
+            set_time_limit(0);
+            return true;
+        };
+
+        $remoteHeaders = [];
+        if (ini_get('allow_url_fopen')) {
+            $context = stream_context_create(['http' => [
+                'header' => $requestHeaders,
+                'ignore_errors' => true,
+                'follow_location' => 1,
+            ]]);
+            $fp = @fopen($uri, 'rb', false, $context);
+            $remoteHeaders = $this->parseRemoteHeaders($http_response_header ?? []);
+            $isStarted = $fp && $start($remoteHeaders);
+            if ($isStarted) {
+                while (!feof($fp) && connection_status() === CONNECTION_NORMAL) {
+                    echo fread($fp, 1024 * 64);
+                    flush();
+                }
+            }
             if ($fp) {
                 fclose($fp);
             }
+        } elseif (function_exists('curl_init')) {
+            $rawHeaders = [];
+            $isStarted = null;
+            $curl = curl_init($uri);
+            curl_setopt_array($curl, [
+                CURLOPT_HTTPHEADER => $requestHeaders,
+                CURLOPT_FOLLOWLOCATION => true,
+                CURLOPT_HEADERFUNCTION => function ($curl, string $line) use (&$rawHeaders): int {
+                    if (trim($line) !== '') {
+                        $rawHeaders[] = trim($line);
+                    }
+                    return strlen($line);
+                },
+                CURLOPT_WRITEFUNCTION => function ($curl, string $data) use (&$isStarted, &$rawHeaders, &$remoteHeaders, $start): int {
+                    if ($isStarted === null) {
+                        $remoteHeaders = $this->parseRemoteHeaders($rawHeaders);
+                        $isStarted = $start($remoteHeaders);
+                    }
+                    if (!$isStarted || connection_status() !== CONNECTION_NORMAL) {
+                        return 0;
+                    }
+                    echo $data;
+                    flush();
+                    return strlen($data);
+                },
+            ]);
+            curl_exec($curl);
+            curl_close($curl);
+            // An empty file has no body.
+            if ($isStarted === null) {
+                $remoteHeaders = $this->parseRemoteHeaders($rawHeaders);
+                $isStarted = $start($remoteHeaders);
+            }
+        } else {
+            $isStarted = false;
+        }
+
+        if (!$isStarted) {
             $message = new PsrMessage(
                 'The file {file} cannot be read from the remote store (status {status}).', // @translate
-                ['file' => $storagePath, 'status' => $status ?: '-']
+                ['file' => $storagePath, 'status' => ($remoteHeaders[':status'] ?? 0) ?: '-']
             );
             $this->logger()->err($message->getMessage(), $message->getContext());
             return $this->notFound();
         }
-
-        $mediaType = $storageType === 'original' ? $media->mediaType() : 'image/jpeg';
-
-        /** @var \Laminas\Http\PhpEnvironment\Response $response */
-        $response = $this->getResponse();
-        $response->setStatusCode($status);
-        $headers = $response->getHeaders()
-            ->addHeaderLine('Content-Type: ' . $mediaType)
-            ->addHeaderLine(sprintf('Content-Disposition: %s; filename="%s"', $forceDownload ? 'attachment' : 'inline', basename($filename)))
-            ->addHeaderLine('Accept-Ranges: bytes');
-        foreach (['content-length' => 'Content-Length', 'content-range' => 'Content-Range', 'last-modified' => 'Last-Modified'] as $key => $name) {
-            if (isset($remoteHeaders[$key])) {
-                $headers->addHeaderLine($name . ': ' . $remoteHeaders[$key]);
-            }
-        }
-        $maxAge = $this->cacheMaxAge($cache);
-        $headers
-            ->addHeaderLine(sprintf('Cache-Control: %s, max-age=%d', $cache === 'public' ? 'public' : 'private', $maxAge))
-            ->addHeaderLine('Expires: ' . gmdate('D, d M Y H:i:s', time() + $maxAge) . ' GMT');
-        if (!headers_sent()) {
-            header_remove('Pragma');
-        }
-
-        // Fix deprecated warning in \Laminas\Http\PhpEnvironment\Response::sendHeaders() (l. 113).
-        $errorReporting = error_reporting();
-        error_reporting($errorReporting & ~E_DEPRECATED);
-        $response->sendHeaders();
-        error_reporting($errorReporting);
-
-        $response->setContent('');
-        while (ob_get_level()) {
-            ob_end_clean();
-        }
-
-        while (!feof($fp) && connection_status() === CONNECTION_NORMAL) {
-            set_time_limit(0);
-            echo fread($fp, 1024 * 64);
-            flush();
-        }
-        fclose($fp);
 
         ini_set('display_errors', '0');
 

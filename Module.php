@@ -2776,9 +2776,9 @@ class Module extends AbstractModule
         $messenger->addWarning(new PsrMessage(
             'The files are stored remotely, so the protected files are sent by the module. They are protected only if the store does not list its files publicly and if their url was not disclosed before. With the module Archive Repertory, the files should not keep their original names.' // @translate
         ));
-        if (!ini_get('allow_url_fopen')) {
+        if (!ini_get('allow_url_fopen') && !function_exists('curl_init')) {
             $messenger->addError(new PsrMessage(
-                'The php option "allow_url_fopen" is required to send the protected files of a remote store, unless the store returns signed urls.' // @translate
+                'The php option "allow_url_fopen" or the php extension "curl" is required to send the protected files of a remote store, unless the store returns signed urls.' // @translate
             ));
         }
     }
