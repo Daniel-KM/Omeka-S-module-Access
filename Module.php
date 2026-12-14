@@ -1234,8 +1234,26 @@ class Module extends AbstractModule
         $attribs['src'] = $src
             . (strpos($src, '?') === false ? '?' : '&')
             . \Access\Stdlib\FileSignature::QUERY_ARG . '='
-            . rawurlencode($this->fileSignature->sign($matches[1] . '/' . $matches[2]));
+            . rawurlencode($this->fileSignature->sign($matches[1] . '/' . $matches[2], null, static::fileState($media, $this->getServiceLocator())));
         $event->setParam('attribs', $attribs);
+    }
+
+    /**
+     * Get the state of the file of a media, that invalidates its signatures.
+     *
+     * @see \Access\Stdlib\FileSignature::STATE_SQL
+     */
+    public static function fileState(\Omeka\Api\Representation\MediaRepresentation $media, $services): string
+    {
+        /** @var \Access\Entity\AccessStatus|null $accessStatus */
+        $accessStatus = $services->get('ControllerPluginManager')->get('accessStatus')($media);
+        return \Access\Stdlib\FileSignature::state(
+            $accessStatus ? $accessStatus->getLevel() : '',
+            $accessStatus ? $accessStatus->getEmbargoStart() : null,
+            $accessStatus ? $accessStatus->getEmbargoEnd() : null,
+            $media->isPublic(),
+            $media->item()->isPublic()
+        );
     }
 
     /**

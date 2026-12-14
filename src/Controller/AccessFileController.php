@@ -4,6 +4,7 @@ namespace Access\Controller;
 
 use Access\Entity\AccessLog;
 use Access\File\Store\RemoteStore;
+use Access\Stdlib\FileSignature;
 use Common\Stdlib\PsrMessage;
 use Doctrine\ORM\EntityManager;
 use Laminas\Mvc\Controller\AbstractActionController;
@@ -49,6 +50,13 @@ class AccessFileController extends AbstractActionController
      * @var \Access\File\Store\RemoteStore|null
      */
     protected $remoteStore;
+
+    /**
+     * Valid signature of the requested file, if any.
+     *
+     * @var string|null
+     */
+    protected $signature;
 
     public function __construct(
         EntityManager $entityManager,
@@ -104,6 +112,17 @@ class AccessFileController extends AbstractActionController
                 $this->logger()->err($message->getMessage(), $message->getContext());
             }
             return $this->notFound();
+        }
+
+        // A valid signature was created for a user allowed to get the file, and
+        // the file was not restricted since.
+        $media = $this->mediaFromSignature($storageType . '/' . $filename);
+        if ($media) {
+            $downloadFilename = $media->source() ? basename($media->source()) : basename($filepath);
+            $this->getResponse()->getHeaders()->addHeaderLine('Omeka-S-Access-Status: signed');
+            return $this->remoteStore
+                ? $this->sendRemoteFile($storageType . '/' . $filename, $media, $downloadFilename, $storageType, 'signed', (bool) $this->params()->fromQuery('download'))
+                : $this->sendFile($filepath, $media, null, $downloadFilename, $storageType, 'signed', (bool) $this->params()->fromQuery('download'));
         }
 
         $media = $this->mediaFromFilename($filename);
@@ -234,7 +253,7 @@ class AccessFileController extends AbstractActionController
                 $headers->addHeaderLine($name . ': ' . $remoteHeaders[$key]);
             }
         }
-        $maxAge = $cache === 'public' ? self::CACHE_MAX_AGE_PUBLIC : self::CACHE_MAX_AGE_PRIVATE;
+        $maxAge = $this->cacheMaxAge($cache);
         $headers
             ->addHeaderLine(sprintf('Cache-Control: %s, max-age=%d', $cache === 'public' ? 'public' : 'private', $maxAge))
             ->addHeaderLine('Expires: ' . gmdate('D, d M Y H:i:s', time() + $maxAge) . ' GMT');
@@ -263,6 +282,17 @@ class AccessFileController extends AbstractActionController
         ini_set('display_errors', '0');
 
         return $response;
+    }
+
+    /**
+     * Get the duration of the cache: a signed file is private and short-lived.
+     */
+    protected function cacheMaxAge(string $cache): int
+    {
+        if ($cache === 'signed') {
+            return FileSignature::cacheMaxAge((string) $this->signature);
+        }
+        return $cache === 'public' ? self::CACHE_MAX_AGE_PUBLIC : self::CACHE_MAX_AGE_PRIVATE;
     }
 
     /**
@@ -348,6 +378,32 @@ class AccessFileController extends AbstractActionController
                 ->findOneBy(['storageId' => $storageId]);
     }
 
+    /**
+     * Get the media of a file whose signature is valid for its current state.
+     */
+    protected function mediaFromSignature(string $path): ?MediaRepresentation
+    {
+        $signature = (string) $this->params()->fromQuery(FileSignature::QUERY_ARG, '');
+        if ($signature === '') {
+            return null;
+        }
+        $signer = FileSignature::fromOmekaPath(OMEKA_PATH);
+        if (!$signer) {
+            return null;
+        }
+        $storageId = FileSignature::storageId($path);
+        $row = $this->entityManager->getConnection()->fetchAssociative(FileSignature::STATE_SQL, [$storageId]);
+        if (!$row || !$signer->isValid($path, $signature, null, FileSignature::stateFromRow($row))) {
+            return null;
+        }
+        $media = $this->entityManager->getRepository(\Omeka\Entity\Media::class)->findOneBy(['storageId' => $storageId]);
+        if (!$media) {
+            return null;
+        }
+        $this->signature = $signature;
+        return $this->mediaAdapter->getRepresentation($media);
+    }
+
     protected function mediaFromFilename(string $filename): ?AbstractResourceEntityRepresentation
     {
         $storageId = $this->storageIdFromFilename($filename);
@@ -428,7 +484,7 @@ class AccessFileController extends AbstractActionController
         // the current user) or none (fake file). The headers of the session (no
         // store, pragma) are replaced.
         if ($cache) {
-            $maxAge = $cache === 'public' ? self::CACHE_MAX_AGE_PUBLIC : self::CACHE_MAX_AGE_PRIVATE;
+            $maxAge = $this->cacheMaxAge($cache);
             $lastModified = (int) filemtime($filepath);
             $headers
                 ->addHeaderLine(sprintf('Cache-Control: %s, max-age=%d', $cache === 'public' ? 'public' : 'private', $maxAge))
