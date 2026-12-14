@@ -9,6 +9,11 @@ use Omeka\Form\Element as OmekaElement;
 
 class ConfigForm extends Form
 {
+    /**
+     * @var array
+     */
+    protected $thumbnailTypes = [];
+
     protected $elementGroups = [
         'rights' => 'Access rights', // @translate
         'files' => 'Files to protect', // @translate
@@ -282,12 +287,7 @@ class ConfigForm extends Form
                     'label' => 'File types to protect via .htaccess', // @translate
                     'value_column' => true,
                     'info' => 'Select the file types that should be protected by an Apache rewrite rule in the root .htaccess. The rule redirects direct file access through the module Access controller, which checks access rights. When writable, the .htaccess is updated automatically; otherwise, the rule to copy is displayed.', // @translate
-                    'value_options' => [
-                        'original' => 'original', // @translate
-                        'large' => 'large (derivative: 800px)', // @translate
-                        'medium' => 'medium (derivative: 200px)', // @translate
-                        'square' => 'square (derivative: 200px)', // @translate
-                    ],
+                    'value_options' => $this->getHtaccessTypeOptions(),
                 ],
                 'attributes' => [
                     'id' => 'access_htaccess_types',
@@ -531,5 +531,28 @@ class ConfigForm extends Form
                     'disable_html_escape' => true,
                 ],
             ]);
+    }
+
+    /**
+     * Original and thumbnail types, standard or set in the config.
+     */
+    protected function getHtaccessTypeOptions(): array
+    {
+        $options = [
+            'original' => 'original', // @translate
+            'large' => 'large (derivative: 800px)', // @translate
+            'medium' => 'medium (derivative: 200px)', // @translate
+            'square' => 'square (derivative: 200px)', // @translate
+        ];
+        foreach ($this->thumbnailTypes as $type => $thumbnailType) {
+            $options[$type] ??= sprintf('%s (derivative: %spx)', $type, $thumbnailType['constraint'] ?? '?');
+        }
+        return $options;
+    }
+
+    public function setThumbnailTypes(array $thumbnailTypes): self
+    {
+        $this->thumbnailTypes = $thumbnailTypes;
+        return $this;
     }
 }

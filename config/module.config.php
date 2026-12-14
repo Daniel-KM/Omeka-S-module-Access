@@ -70,7 +70,6 @@ return [
             Form\Admin\AccessSsoIdpRuleFieldset::class => Form\Admin\AccessSsoIdpRuleFieldset::class,
             Form\Admin\QuickSearchAccessLogForm::class => Form\Admin\QuickSearchAccessLogForm::class,
             Form\Admin\QuickSearchAccessRequestForm::class => Form\Admin\QuickSearchAccessRequestForm::class,
-            Form\ConfigForm::class => Form\ConfigForm::class,
             Form\SendMessageForm::class => Form\SendMessageForm::class,
             Form\SettingsFieldset::class => Form\SettingsFieldset::class,
         ],
@@ -78,6 +77,7 @@ return [
         'factories' => [
             Form\Admin\AccessRequestForm::class => \Omeka\Form\Factory\InvokableFactory::class,
             Form\Admin\BatchEditFieldset::class => \Omeka\Form\Factory\InvokableFactory::class,
+            Form\ConfigForm::class => Service\Form\ConfigFormFactory::class,
             Form\Site\AccessRequestForm::class => \Omeka\Form\Factory\InvokableFactory::class,
         ],
     ],

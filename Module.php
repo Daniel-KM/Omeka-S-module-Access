@@ -186,7 +186,7 @@ class Module extends AbstractModule
             }
             // Update Analytics settings.
             $settings = $services->get('Omeka\Settings');
-            $knownStandardTypes = ['original', 'large', 'medium', 'square'];
+            $knownStandardTypes = $this->knownFileTypes();
             $standardTypes = array_values(array_intersect($currentTypes, $knownStandardTypes));
             $customTypes = array_values(array_diff($currentTypes, $knownStandardTypes));
             $settings->set('analytics_htaccess_types', $standardTypes);
@@ -959,6 +959,15 @@ class Module extends AbstractModule
             'isLive' => $isLive,
             'runningJobId' => $runningJobId ?: null,
         ]);
+    }
+
+    /**
+     * Original and thumbnail types, standard or set in the config.
+     */
+    protected function knownFileTypes(): array
+    {
+        $types = array_keys($this->getServiceLocator()->get('Config')['thumbnails']['types'] ?? []);
+        return array_values(array_unique(array_merge(['original', 'large', 'medium', 'square'], $types)));
     }
 
     public function getConfigForm(PhpRenderer $renderer)
@@ -2480,7 +2489,7 @@ class Module extends AbstractModule
             // Detect legacy rules (without marker) that redirect to
             // /access/files/. Match active (non-commented) RewriteRule lines.
             // Two formats: grouped `(original|large)` or individual `original`.
-            $knownTypes = ['original', 'large', 'medium', 'square'];
+            $knownTypes = $this->knownFileTypes();
             // Format: files/(original|large)/ with optional flags.
             if (preg_match_all('/^\s*RewriteRule\s+.*files\/\(([^)]+)\).*\/access\/files\/[^\n\[]*(?:\[([^\]\n]+)\])?[^\n]*$/m', $htaccess, $matches)) {
                 foreach ($matches[1] as $group) {
@@ -2520,7 +2529,7 @@ class Module extends AbstractModule
         }
         $flags = $settings->get('access_htaccess_flags') ?: 'NC,L';
 
-        $knownStandardTypes = ['original', 'large', 'medium', 'square'];
+        $knownStandardTypes = $this->knownFileTypes();
 
         // Read mode: sync setting from .htaccess state and display info.
         if (!$isWriteMode) {
@@ -2684,7 +2693,7 @@ class Module extends AbstractModule
             // Remove grouped format: files/(original|large)/
             $htaccess = preg_replace('/^\s*RewriteRule\s+.*files\/\([^)]+\).*\/access\/files\/.*\n?/m', '', $htaccess);
             // Remove individual format: files/original/ or files/large/ etc.
-            $knownTypes = ['original', 'large', 'medium', 'square'];
+            $knownTypes = $this->knownFileTypes();
             $htaccess = preg_replace('/^\s*RewriteRule\s+.*files\/(' . implode('|', $knownTypes) . ')\/.*\/access\/files\/.*\n?/m', '', $htaccess);
         }
 
