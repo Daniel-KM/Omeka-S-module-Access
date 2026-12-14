@@ -116,7 +116,8 @@ class AccessStatusRebuild extends AbstractJob
                     $levelPropertyId,
                     $valueToLevel,
                     $easyMeta->propertyId($settings->get('access_property_embargo_start')),
-                    $easyMeta->propertyId($settings->get('access_property_embargo_end'))
+                    $easyMeta->propertyId($settings->get('access_property_embargo_end')),
+                    $services->get('Omeka\DataTypeManager')->has('edtf')
                 );
                 $logger->info(
                     'Updated the access levels from the property values.' // @translate

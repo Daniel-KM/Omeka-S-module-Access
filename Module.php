@@ -1649,19 +1649,25 @@ class Module extends AbstractModule
             $embargoStartProperty = $accessViaProperty ? $settings->get('access_property_embargo_start') : null;
             $embargoEndProperty = $accessViaProperty ? $settings->get('access_property_embargo_end') : null;
             $isSingleEmbargoProperty = $embargoStartProperty === $embargoEndProperty;
+            $dataTypeManager = $services->get('Omeka\DataTypeManager');
+            $edtf = $dataTypeManager->has('edtf') ? $dataTypeManager->get('edtf') : null;
             if ($embargoStartProperty) {
                 $embargoStartIsSet = true;
                 $embargoStartValue = $representation->value($embargoStartProperty);
                 $embargoStartVal = $embargoStartValue ? (string) $embargoStartValue->value() : null;
-                $embargoStart = $embargoStartVal ? EmbargoValue::start($embargoStartVal, $isSingleEmbargoProperty) : null;
                 $embargoStartType = $embargoStartValue ? $embargoStartValue->type() : null;
+                $embargoStart = $embargoStartVal
+                    ? EmbargoValue::date($embargoStartVal, false, $isSingleEmbargoProperty, $embargoStartType === 'edtf' ? $edtf : null)
+                    : null;
             }
             if ($embargoEndProperty) {
                 $embargoEndIsSet = true;
                 $embargoEndValue = $representation->value($embargoEndProperty);
                 $embargoEndVal = $embargoEndValue ? (string) $embargoEndValue->value() : null;
-                $embargoEnd = $embargoEndVal ? EmbargoValue::end($embargoEndVal) : null;
                 $embargoEndType = $embargoEndValue ? $embargoEndValue->type() : null;
+                $embargoEnd = $embargoEndVal
+                    ? EmbargoValue::date($embargoEndVal, true, $isSingleEmbargoProperty, $embargoEndType === 'edtf' ? $edtf : null)
+                    : null;
             }
             $accessStatusValues = [
                 'o-access:level' => ['value' => $level, 'type' => $levelType],

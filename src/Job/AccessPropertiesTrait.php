@@ -235,25 +235,29 @@ trait AccessPropertiesTrait
                 ]
             );
 
-            if ($this->hasNumericDataTypes) {
-                foreach (['numeric_data_types_timestamp', 'numeric_data_types_interval'] as $table) {
-                    $this->connection->executeStatement(
-                        <<<SQL
-                        DELETE `$table`
-                        FROM `$table`
-                        JOIN `access_status` ON `access_status`.`id` = `$table`.`resource_id`
-                        WHERE `$table`.`property_id` IN (:property_embargo_start, :property_embargo_end)
-                        SQL,
-                        [
-                            'property_embargo_start' => $this->propertyEmbargoStartId,
-                            'property_embargo_end' => $this->propertyEmbargoEndId,
-                        ],
-                        [
-                            'property_embargo_start' => $intType,
-                            'property_embargo_end' => $intType,
-                        ]
-                    );
-                }
+            // The values are rewritten without type "edtf", so remove the index
+            // of module DataTypeEdtf too, even inactive.
+            $tables = $this->hasNumericDataTypes ? ['numeric_data_types_timestamp', 'numeric_data_types_interval'] : [];
+            if ($this->connection->fetchOne("SHOW TABLES LIKE 'data_type_edtf'")) {
+                $tables[] = 'data_type_edtf';
+            }
+            foreach ($tables as $table) {
+                $this->connection->executeStatement(
+                    <<<SQL
+                    DELETE `$table`
+                    FROM `$table`
+                    JOIN `access_status` ON `access_status`.`id` = `$table`.`resource_id`
+                    WHERE `$table`.`property_id` IN (:property_embargo_start, :property_embargo_end)
+                    SQL,
+                    [
+                        'property_embargo_start' => $this->propertyEmbargoStartId,
+                        'property_embargo_end' => $this->propertyEmbargoEndId,
+                    ],
+                    [
+                        'property_embargo_start' => $intType,
+                        'property_embargo_end' => $intType,
+                    ]
+                );
             }
 
             // Set all levels.

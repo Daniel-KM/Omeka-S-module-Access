@@ -224,12 +224,15 @@ class AccessCascade
      *   canonical level (free/reserved/protected/forbidden).
      * @param int|null $embargoStartPropertyId Property id of the embargo start.
      * @param int|null $embargoEndPropertyId Property id of the embargo end.
+     * @param bool $useEdtf Read the values "edtf" from the index of module
+     *   DataTypeEdtf.
      */
     public function resyncSetFromProperties(
         int $levelPropertyId,
         array $valueToLevel,
         ?int $embargoStartPropertyId,
-        ?int $embargoEndPropertyId
+        ?int $embargoEndPropertyId,
+        bool $useEdtf = false
     ): void {
         // Reset the set columns, then fill them from the property values.
         $this->connection->executeStatement(
@@ -266,10 +269,9 @@ class AccessCascade
         // datetime (floor for the start, ceil for the end); an unrecognized
         // format becomes NULL, so a stray value neither crashes the migration
         // nor sets a bogus embargo.
-        [$startSql, $endSql] = EmbargoValue::sql(
-            "REPLACE(`value`.`value`, 'T', ' ')",
-            $embargoStartPropertyId === $embargoEndPropertyId
-        );
+        $isSingleProperty = $embargoStartPropertyId === $embargoEndPropertyId;
+        [$startSql, $endSql] = EmbargoValue::sql("REPLACE(`value`.`value`, 'T', ' ')", $isSingleProperty);
+        $notEdtf = $useEdtf ? "AND `value`.`type` <> 'edtf'" : '';
         foreach ([
             'embargo_start_set' => [$embargoStartPropertyId, false, $startSql],
             'embargo_end_set' => [$embargoEndPropertyId, true, $endSql],
@@ -284,7 +286,35 @@ class AccessCascade
                 JOIN `value` ON `value`.`resource_id` = `access_status`.`id`
                     AND `value`.`property_id` = :prop
                 SET `access_status`.`$column` = $value
-                WHERE `value`.`value` IS NOT NULL AND `value`.`value` <> ''
+                WHERE `value`.`value` IS NOT NULL AND `value`.`value` <> '' $notEdtf
+                SQL,
+                ['prop' => $propertyId]
+            );
+            if (!$useEdtf) {
+                continue;
+            }
+            // The bounds of an edtf value (uncertain date, season, set…) are
+            // read from the index of the module.
+            $value = $isEnd
+                ? EmbargoValue::sqlFromEdtf('`edtf`.`max_date`', '`edtf`.`max_time`')
+                : EmbargoValue::sqlFromEdtf('`edtf`.`min_date`', '`edtf`.`min_time`');
+            $onlyInterval = !$isEnd && $isSingleProperty ? "AND LOCATE('/', `value`.`value`) > 0" : '';
+            $this->connection->executeStatement(
+                <<<SQL
+                UPDATE `access_status`
+                JOIN `value` ON `value`.`resource_id` = `access_status`.`id`
+                    AND `value`.`property_id` = :prop
+                    AND `value`.`type` = 'edtf'
+                JOIN (
+                    SELECT `resource_id`,
+                        MIN(`value_min_date`) AS `min_date`, MIN(`value_min_time`) AS `min_time`,
+                        MAX(`value_max_date`) AS `max_date`, MAX(`value_max_time`) AS `max_time`
+                    FROM `data_type_edtf`
+                    WHERE `property_id` = :prop
+                    GROUP BY `resource_id`
+                ) AS `edtf` ON `edtf`.`resource_id` = `access_status`.`id`
+                SET `access_status`.`$column` = $value
+                WHERE 1 $onlyInterval
                 SQL,
                 ['prop' => $propertyId]
             );
