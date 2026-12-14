@@ -3,6 +3,7 @@
 namespace Access\Controller;
 
 use Access\Entity\AccessLog;
+use Access\File\Store\RemoteStore;
 use Common\Stdlib\PsrMessage;
 use Doctrine\ORM\EntityManager;
 use Laminas\Mvc\Controller\AbstractActionController;
@@ -44,16 +45,23 @@ class AccessFileController extends AbstractActionController
      */
     protected $basePath;
 
+    /**
+     * @var \Access\File\Store\RemoteStore|null
+     */
+    protected $remoteStore;
+
     public function __construct(
         EntityManager $entityManager,
         MediaAdapter $mediaAdapter,
         Acl $acl,
-        string $basePath
+        string $basePath,
+        ?RemoteStore $remoteStore = null
     ) {
         $this->entityManager = $entityManager;
         $this->mediaAdapter = $mediaAdapter;
         $this->acl = $acl;
         $this->basePath = $basePath;
+        $this->remoteStore = $remoteStore;
     }
 
     /**
@@ -77,13 +85,13 @@ class AccessFileController extends AbstractActionController
         $storageType = $params['type'] ?? '';
         $filename = $params['filename'] ?? '';
 
-        // TODO Manage external stores.
         $filepath = sprintf('%s/%s/%s', $this->basePath, $storageType, $filename);
 
         // A security. Don't check the realpath to avoid issue on some configs.
+        // A remote file is checked when it is sent.
         if (strpos($filepath, '../') !== false
-            || !file_exists($filepath)
-            || !is_readable($filepath)
+            || (!$this->remoteStore && (!file_exists($filepath) || !is_readable($filepath)))
+            || ($this->remoteStore && !$this->hasResourceForFilename($filename))
         ) {
             // A missing file of an existing resource is an issue to fix, but an
             // old url of a deleted media, often requested by bots, is a simple
@@ -153,9 +161,127 @@ class AccessFileController extends AbstractActionController
         $this->getResponse()->getHeaders()
             ->addHeaderLine('Omeka-S-Access-Status: ' . ($isAllowedMediaContent ? 'allowed' : 'denied'));
 
-        return $isAllowedMediaContent
-            ? $this->sendFile($filepath, $media, null, $downloadFilename, $storageType, $this->isFreeForAll($media) ? 'public' : 'private', $forceDownload)
-            : $this->sendFakeFile($media, $downloadFilename, $forceDownload);
+        $cache = $this->isFreeForAll($media) ? 'public' : 'private';
+        if (!$isAllowedMediaContent) {
+            return $this->sendFakeFile($media, $downloadFilename, $forceDownload);
+        }
+        return $this->remoteStore
+            ? $this->sendRemoteFile($storageType . '/' . $filename, $media, $downloadFilename, $storageType, $cache, $forceDownload)
+            : $this->sendFile($filepath, $media, null, $downloadFilename, $storageType, $cache, $forceDownload);
+    }
+
+    /**
+     * Send a file of a remote store, after the check of the rights.
+     *
+     * A signed uri expires, so the user is redirected to it. Else the file is
+     * read by the server, so the uri of the store is never disclosed.
+     */
+    protected function sendRemoteFile(
+        string $storagePath,
+        AbstractResourceEntityRepresentation $media,
+        string $filename,
+        string $storageType,
+        string $cache,
+        bool $forceDownload
+    ) {
+        $uri = $this->remoteStore->getStoreUri($storagePath);
+
+        if (!$forceDownload && RemoteStore::isSignedUri($uri)) {
+            $response = $this->redirect()->toUrl($uri);
+            $response->getHeaders()->addHeaderLine('Cache-Control: no-store');
+            return $response;
+        }
+
+        if (!preg_match('~^https?://~i', $uri)) {
+            return $this->sendFile($uri, $media, null, $filename, $storageType, $cache, $forceDownload);
+        }
+
+        $requestHeaders = [];
+        if (!empty($_SERVER['HTTP_RANGE'])) {
+            $requestHeaders[] = 'Range: ' . $_SERVER['HTTP_RANGE'];
+        }
+        $context = stream_context_create(['http' => [
+            'header' => $requestHeaders,
+            'ignore_errors' => true,
+            'follow_location' => 1,
+        ]]);
+        $fp = @fopen($uri, 'rb', false, $context);
+        $remoteHeaders = $this->parseRemoteHeaders($http_response_header ?? []);
+        $status = $remoteHeaders[':status'] ?? 0;
+        if (!$fp || ($status !== 200 && $status !== 206)) {
+            if ($fp) {
+                fclose($fp);
+            }
+            $message = new PsrMessage(
+                'The file {file} cannot be read from the remote store (status {status}).', // @translate
+                ['file' => $storagePath, 'status' => $status ?: '-']
+            );
+            $this->logger()->err($message->getMessage(), $message->getContext());
+            return $this->notFound();
+        }
+
+        $mediaType = $storageType === 'original' ? $media->mediaType() : 'image/jpeg';
+
+        /** @var \Laminas\Http\PhpEnvironment\Response $response */
+        $response = $this->getResponse();
+        $response->setStatusCode($status);
+        $headers = $response->getHeaders()
+            ->addHeaderLine('Content-Type: ' . $mediaType)
+            ->addHeaderLine(sprintf('Content-Disposition: %s; filename="%s"', $forceDownload ? 'attachment' : 'inline', basename($filename)))
+            ->addHeaderLine('Accept-Ranges: bytes');
+        foreach (['content-length' => 'Content-Length', 'content-range' => 'Content-Range', 'last-modified' => 'Last-Modified'] as $key => $name) {
+            if (isset($remoteHeaders[$key])) {
+                $headers->addHeaderLine($name . ': ' . $remoteHeaders[$key]);
+            }
+        }
+        $maxAge = $cache === 'public' ? self::CACHE_MAX_AGE_PUBLIC : self::CACHE_MAX_AGE_PRIVATE;
+        $headers
+            ->addHeaderLine(sprintf('Cache-Control: %s, max-age=%d', $cache === 'public' ? 'public' : 'private', $maxAge))
+            ->addHeaderLine('Expires: ' . gmdate('D, d M Y H:i:s', time() + $maxAge) . ' GMT');
+        if (!headers_sent()) {
+            header_remove('Pragma');
+        }
+
+        // Fix deprecated warning in \Laminas\Http\PhpEnvironment\Response::sendHeaders() (l. 113).
+        $errorReporting = error_reporting();
+        error_reporting($errorReporting & ~E_DEPRECATED);
+        $response->sendHeaders();
+        error_reporting($errorReporting);
+
+        $response->setContent('');
+        while (ob_get_level()) {
+            ob_end_clean();
+        }
+
+        while (!feof($fp) && connection_status() === CONNECTION_NORMAL) {
+            set_time_limit(0);
+            echo fread($fp, 1024 * 64);
+            flush();
+        }
+        fclose($fp);
+
+        ini_set('display_errors', '0');
+
+        return $response;
+    }
+
+    /**
+     * Get the status and the headers of the last response of a remote uri.
+     *
+     * The redirections are followed, so the headers of each response are set.
+     */
+    protected function parseRemoteHeaders(array $rawHeaders): array
+    {
+        $result = [];
+        foreach ($rawHeaders as $line) {
+            if (preg_match('~^HTTP/\S+\s+(\d{3})~', $line, $matches)) {
+                $result = [':status' => (int) $matches[1]];
+            } elseif (strpos($line, ':') !== false) {
+                [$name, $value] = explode(':', $line, 2);
+                $result[strtolower(trim($name))] = trim($value);
+            }
+        }
+        return $result;
     }
 
     /**

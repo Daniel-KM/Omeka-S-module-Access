@@ -987,6 +987,7 @@ class Module extends AbstractModule
         $this->checkIpProxySetting();
         $this->checkIpv6Rules();
         $this->checkDerivativeMediaFolders();
+        $this->checkRemoteStore();
 
         $assetUrl = $renderer->plugin('assetUrl');
         $renderer->headLink()
@@ -1206,7 +1207,9 @@ class Module extends AbstractModule
     {
         $attribs = $event->getParam('attribs') ?: [];
         $src = (string) ($attribs['src'] ?? '');
-        if (!preg_match('~/files/([a-zA-Z0-9][-a-zA-Z0-9]*)/([^?#]+)~', $src, $matches)
+        // The files of a remote store are checked by the module.
+        if (strpos($src, '/access/files/') !== false
+            || !preg_match('~/files/([a-zA-Z0-9][-a-zA-Z0-9]*)/([^?#]+)~', $src, $matches)
             || !in_array($matches[1], $this->protectedFileTypes(), true)
         ) {
             return;
@@ -1242,14 +1245,9 @@ class Module extends AbstractModule
      */
     protected function protectedFileTypes(): array
     {
-        if ($this->protectedFileTypes === null) {
-            $settings = $this->getServiceLocator()->get('Omeka\Settings');
-            $this->protectedFileTypes = array_values(array_unique(array_merge(
-                (array) $settings->get('access_htaccess_types', []),
-                array_filter(array_map('trim', preg_split('/[\s,|]+/', (string) $settings->get('access_htaccess_custom_types', ''))))
-            )));
-        }
-        return $this->protectedFileTypes;
+        return $this->protectedFileTypes ??= \Access\File\Store\RemoteStore::protectedTypesFromSettings(
+            $this->getServiceLocator()->get('Omeka\Settings')
+        );
     }
 
     /**
@@ -2772,6 +2770,27 @@ class Module extends AbstractModule
      * the folders of Omeka. So the derivatives of a reserved file remain
      * downloadable directly, whatever the access level of the original.
      */
+    /**
+     * Warn about the protection of the files of a remote store.
+     */
+    protected function checkRemoteStore(): void
+    {
+        $services = $this->getServiceLocator();
+        $store = $services->get('Omeka\File\Store');
+        if (!$store instanceof \Access\File\Store\RemoteStore) {
+            return;
+        }
+        $messenger = $services->get('ControllerPluginManager')->get('messenger');
+        $messenger->addWarning(new PsrMessage(
+            'The files are stored remotely, so the protected files are sent by the module. They are protected only if the store does not list its files publicly and if their url was not disclosed before. With the module Archive Repertory, the files should not keep their original names.' // @translate
+        ));
+        if (!ini_get('allow_url_fopen')) {
+            $messenger->addError(new PsrMessage(
+                'The php option "allow_url_fopen" is required to send the protected files of a remote store, unless the store returns signed urls.' // @translate
+            ));
+        }
+    }
+
     protected function checkDerivativeMediaFolders(): void
     {
         $services = $this->getServiceLocator();

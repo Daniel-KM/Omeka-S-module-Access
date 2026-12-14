@@ -8,6 +8,19 @@ return [
             Stdlib\AccessCascade::class => Service\Stdlib\AccessCascadeFactory::class,
             'Access\SpamChecker' => Service\SpamCheckerFactory::class,
         ],
+        // The local store is protected by the rules of Apache.
+        'delegators' => [
+            'AmazonS3\File\Store\AwsS3' => [Service\File\Store\RemoteStoreDelegatorFactory::class],
+            'AmazonS3Storage\File\Store\AmazonS3Storage' => [Service\File\Store\RemoteStoreDelegatorFactory::class],
+            'AnyCloud\File\Store\Aws' => [Service\File\Store\RemoteStoreDelegatorFactory::class],
+            'AnyCloud\File\Store\Azure' => [Service\File\Store\RemoteStoreDelegatorFactory::class],
+            'AnyCloud\File\Store\DigitalOcean' => [Service\File\Store\RemoteStoreDelegatorFactory::class],
+            'AnyCloud\File\Store\Dropbox' => [Service\File\Store\RemoteStoreDelegatorFactory::class],
+            'AnyCloud\File\Store\Google' => [Service\File\Store\RemoteStoreDelegatorFactory::class],
+            'AnyCloud\File\Store\Scaleway' => [Service\File\Store\RemoteStoreDelegatorFactory::class],
+            'AnyCloud\File\Store\Wasabi' => [Service\File\Store\RemoteStoreDelegatorFactory::class],
+            'S3FileStore\S3FileStore' => [Service\File\Store\RemoteStoreDelegatorFactory::class],
+        ],
     ],
     'api_adapters' => [
         'invokables' => [
