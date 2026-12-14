@@ -1240,8 +1240,14 @@ class Module extends AbstractModule
         $attribs['src'] = $src
             . (strpos($src, '?') === false ? '?' : '&')
             . \Access\Stdlib\FileSignature::QUERY_ARG . '='
-            . rawurlencode($this->fileSignature->sign($matches[1] . '/' . $matches[2]));
+            . rawurlencode($this->fileSignature->sign($matches[1] . '/' . $matches[2], null, $this->currentUserId()));
         $event->setParam('attribs', $attribs);
+    }
+
+    protected function currentUserId(): int
+    {
+        $user = $this->getServiceLocator()->get('Omeka\AuthenticationService')->getIdentity();
+        return $user ? (int) $user->getId() : 0;
     }
 
     /**

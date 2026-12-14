@@ -90,19 +90,30 @@ class FileSignature
 
     /**
      * Sign a path relative to the directory of the files, like "square/x.jpg".
+     *
+     * @param int $userId The user the file is signed for, kept for the logs.
      */
-    public function sign(string $path, ?int $now = null): string
+    public function sign(string $path, ?int $now = null, int $userId = 0): string
     {
         $expires = (intdiv($now ?? time(), 3600) + self::HOURS) * 3600;
-        return $expires . '.' . $this->hash($path, $expires);
+        return $expires . '.' . $userId . '.' . $this->hash($path, $expires, $userId);
     }
 
     public function isValid(string $path, string $signature, ?int $now = null): bool
     {
-        [$expires, $hash] = array_pad(explode('.', $signature, 2), 2, '');
+        [$expires, $userId, $hash] = array_pad(explode('.', $signature, 3), 3, '');
         return ctype_digit($expires)
+            && ctype_digit($userId)
             && (int) $expires >= ($now ?? time())
-            && hash_equals($this->hash($path, (int) $expires), $hash);
+            && hash_equals($this->hash($path, (int) $expires, (int) $userId), $hash);
+    }
+
+    /**
+     * Get the user a signature was created for, or 0 for a visitor.
+     */
+    public static function userId(string $signature): int
+    {
+        return (int) (explode('.', $signature, 3)[1] ?? 0);
     }
 
     /**
@@ -124,8 +135,8 @@ class FileSignature
         return strlen($extension) ? substr($filename, 0, -strlen($extension) - 1) : $filename;
     }
 
-    protected function hash(string $path, int $expires): string
+    protected function hash(string $path, int $expires, int $userId): string
     {
-        return substr(hash_hmac('sha256', $path . '|' . $expires, $this->key), 0, 32);
+        return substr(hash_hmac('sha256', $path . '|' . $userId . '|' . $expires, $this->key), 0, 32);
     }
 }

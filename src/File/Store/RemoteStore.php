@@ -165,7 +165,9 @@ class RemoteStore implements StoreInterface
             return null;
         }
 
-        return $this->signatures[$storagePath] = $this->signer->sign($storagePath);
+        $user = $this->services->get('Omeka\AuthenticationService')->getIdentity();
+        return $this->signatures[$storagePath] = $this->signer
+            ->sign($storagePath, null, $user ? (int) $user->getId() : 0);
     }
 
     protected function protectedTypes(): array

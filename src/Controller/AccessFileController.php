@@ -117,6 +117,13 @@ class AccessFileController extends AbstractActionController
         // A valid signature was created for a user allowed to get the file.
         $media = $this->mediaFromSignature($storageType . '/' . $filename);
         if ($media) {
+            $signerId = FileSignature::userId((string) $this->signature);
+            $signer = $signerId ? $this->entityManager->find(\Omeka\Entity\User::class, $signerId) : null;
+            if ($storageType === 'original'
+                && !($signer && $this->acl->isAllowed($signer, \Omeka\Entity\Resource::class, 'view-all'))
+            ) {
+                $this->logAccess($media, $signerId, true);
+            }
             $downloadFilename = $media->source() ? basename($media->source()) : basename($filepath);
             $this->getResponse()->getHeaders()->addHeaderLine('Omeka-S-Access-Status: signed');
             return $this->remoteStore
@@ -154,19 +161,9 @@ class AccessFileController extends AbstractActionController
         // Log only non-admin individual access to original records.
         if ($storageType === 'original'
             && !$this->acl->userIsAllowed(\Omeka\Entity\Resource::class, 'view-all')
-            // Return the content even when an issue occurs.
-            && $this->entityManager->isOpen()
         ) {
             $user = $this->identity();
-            $log = new AccessLog();
-            $log
-                ->setAction($isAllowedMediaContent ? 'accessed' : 'no_access')
-                ->setUserId($user ? $user->getId() : 0)
-                ->setAccessId($media->id())
-                ->setAccessType(AccessLog::TYPE_ACCESS)
-                ->setDate(new \DateTime());
-            $this->entityManager->persist($log);
-            $this->entityManager->flush();
+            $this->logAccess($media, $user ? (int) $user->getId() : 0, $isAllowedMediaContent);
         }
 
         $forceDownload = (bool) $this->params()->fromQuery('download');
@@ -359,6 +356,23 @@ class AccessFileController extends AbstractActionController
             }
         }
         return $result;
+    }
+
+    protected function logAccess(AbstractResourceEntityRepresentation $media, int $userId, bool $isAllowed): void
+    {
+        // Return the content even when an issue occurs.
+        if (!$this->entityManager->isOpen()) {
+            return;
+        }
+        $log = new AccessLog();
+        $log
+            ->setAction($isAllowed ? 'accessed' : 'no_access')
+            ->setUserId($userId)
+            ->setAccessId($media->id())
+            ->setAccessType(AccessLog::TYPE_ACCESS)
+            ->setDate(new \DateTime());
+        $this->entityManager->persist($log);
+        $this->entityManager->flush();
     }
 
     /**
