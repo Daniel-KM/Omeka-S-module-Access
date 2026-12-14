@@ -114,10 +114,11 @@ class AccessEmbargoUpdate extends AbstractJob
         }
 
         $this->accessViaProperty = (bool) $settings->get('access_property');
-        $result = $this->prepareProperties(true);
-        if (!$result) {
-            // Messages already logged.
-            return;
+        if (!$this->prepareProperties(true)) {
+            // Details are already logged.
+            throw new \Common\Job\Exception\RuntimeException(
+                'The properties used for access are not correctly configured.' // @translate
+            );
         }
 
         // TODO Update start embargo (for now, only end of embargo are updated).
