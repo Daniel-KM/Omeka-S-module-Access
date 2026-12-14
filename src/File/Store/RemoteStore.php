@@ -2,6 +2,7 @@
 
 namespace Access\File\Store;
 
+use Access\Stdlib\FileSignature;
 use Laminas\ServiceManager\ServiceLocatorInterface;
 use Omeka\File\Store\StoreInterface;
 use Omeka\Settings\Settings;
@@ -39,6 +40,18 @@ class RemoteStore implements StoreInterface
      */
     protected $baseUrl;
 
+    /**
+     * @var FileSignature|false|null
+     */
+    protected $signer;
+
+    /**
+     * Signatures of the files allowed to the current user, by storage path.
+     *
+     * @var array
+     */
+    protected $signatures = [];
+
     public function __construct(StoreInterface $store, Settings $settings, ServiceLocatorInterface $services)
     {
         $this->store = $store;
@@ -66,8 +79,14 @@ class RemoteStore implements StoreInterface
         ) {
             return $this->store->getUri($storagePath);
         }
-        return $this->baseUrl() . '/access/files/'
+        $uri = $this->baseUrl() . '/access/files/'
             . implode('/', array_map('rawurlencode', explode('/', $storagePath)));
+        // The signature allows the server, for example to create tiles, to get
+        // the file for the current user, without its session.
+        $signature = $this->signature($storagePath);
+        return $signature === null
+            ? $uri
+            : $uri . '?' . FileSignature::QUERY_ARG . '=' . rawurlencode($signature);
     }
 
     /**
@@ -110,6 +129,44 @@ class RemoteStore implements StoreInterface
     public function __call($name, $arguments)
     {
         return $this->store->$name(...$arguments);
+    }
+
+    /**
+     * Sign the path of a file allowed to the current user.
+     */
+    protected function signature(string $storagePath): ?string
+    {
+        if (array_key_exists($storagePath, $this->signatures)) {
+            return $this->signatures[$storagePath];
+        }
+
+        $this->signatures[$storagePath] = null;
+        $this->signer ??= FileSignature::fromOmekaPath(OMEKA_PATH) ?: false;
+        if (!$this->signer) {
+            return null;
+        }
+
+        $entity = $this->services->get('Omeka\EntityManager')
+            ->getRepository(\Omeka\Entity\Media::class)
+            ->findOneBy(['storageId' => FileSignature::storageId($storagePath)]);
+        if (!$entity) {
+            return null;
+        }
+
+        try {
+            // The api checks the visibility of the media for the current user.
+            $media = $this->services->get('Omeka\ApiManager')->read('media', $entity->getId())->getContent();
+        } catch (\Throwable $e) {
+            return null;
+        }
+
+        $plugins = $this->services->get('ControllerPluginManager');
+        if (!$plugins->get('isAllowedMediaContent')($media)) {
+            return null;
+        }
+
+        return $this->signatures[$storagePath] = $this->signer
+            ->sign($storagePath, null, \Access\Module::fileState($media, $this->services));
     }
 
     protected function protectedTypes(): array
