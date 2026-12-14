@@ -2049,10 +2049,6 @@ class Module extends AbstractModule
     {
         // Note: there is no item-set show, but a special case for items browse.
         $services = $this->getServiceLocator();
-        $currentTheme = $services->get('Omeka\Site\ThemeManager')->getCurrentTheme();
-        if (method_exists($currentTheme, 'isConfigurableResourcePageBlocks') && $currentTheme->isConfigurableResourcePageBlocks()) {
-            return;
-        }
         $placements = $services->get('Omeka\Settings\Site')->get('access_placement', []);
         if (!in_array('browse/items', $placements)) {
             return;
@@ -2064,10 +2060,6 @@ class Module extends AbstractModule
     public function handleViewBrowseAfterItemSet(Event $event): void
     {
         $services = $this->getServiceLocator();
-        $currentTheme = $services->get('Omeka\Site\ThemeManager')->getCurrentTheme();
-        if (method_exists($currentTheme, 'isConfigurableResourcePageBlocks') && $currentTheme->isConfigurableResourcePageBlocks()) {
-            return;
-        }
         $placements = $services->get('Omeka\Settings\Site')->get('access_placement', []);
         if (!in_array('browse/item_sets', $placements)) {
             return;
