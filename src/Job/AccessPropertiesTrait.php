@@ -23,6 +23,13 @@ trait AccessPropertiesTrait
     protected $hasNumericDataTypes;
 
     /**
+     * The data type "edtf" of module DataTypeEdtf, when active.
+     *
+     * @var \DataTypeEdtf\DataType\Edtf|null
+     */
+    protected $edtfDataType;
+
+    /**
      * @var bool
      */
     protected $accessViaProperty;
@@ -85,6 +92,11 @@ trait AccessPropertiesTrait
         $module = $moduleManager->getModule('NumericDataTypes');
         $this->hasNumericDataTypes = $module
             && $module->getState() === \Omeka\Module\Manager::STATE_ACTIVE;
+        $dataTypeManager = $services->get('Omeka\DataTypeManager');
+        $this->edtfDataType = $dataTypeManager->has('edtf') ? $dataTypeManager->get('edtf') : null;
+        if ($this->edtfDataType && !method_exists($this->edtfDataType, 'getValueBounds')) {
+            $this->edtfDataType = null;
+        }
 
         $this->accessViaProperty = (bool) $settings->get('access_property');
 
@@ -206,59 +218,23 @@ trait AccessPropertiesTrait
 
         $intType = \Doctrine\DBAL\ParameterType::INTEGER;
         $strType = \Doctrine\DBAL\ParameterType::STRING;
-        $timestampType = $this->hasNumericDataTypes ? 'numeric:timestamp' : 'literal';
-        $intervalType = $this->hasNumericDataTypes ? 'numeric:interval' : 'literal';
+        // The type "edtf" manages all dates, included open intervals.
+        $useEdtf = (bool) $this->edtfDataType;
+        $useNumeric = !$useEdtf && $this->hasNumericDataTypes;
+        $timestampType = $useEdtf ? 'edtf' : ($useNumeric ? 'numeric:timestamp' : 'literal');
+        $intervalType = $useEdtf ? 'edtf' : ($useNumeric ? 'numeric:interval' : 'literal');
+        $openIntervalType = $useEdtf ? 'edtf' : 'literal';
         $isSingleProperty = $this->propertyEmbargoStartId === $this->propertyEmbargoEndId;
 
         // Each statement is executed separately: PDO emulated prepares does not
         // reliably bind named params across multiple statements in one call.
 
-        $this->connection->transactional(function () use ($quotedList, $intType, $strType, $timestampType, $intervalType, $isSingleProperty) {
-            // Remove all level and embargo values.
-            $this->connection->executeStatement(
-                <<<SQL
-                DELETE `value`
-                FROM `value`
-                JOIN `resource` ON `resource`.`id` = `value`.`resource_id`
-                JOIN `access_status` ON `access_status`.`id` = `value`.`resource_id`
-                WHERE `value`.`property_id` IN (:property_level, :property_embargo_start, :property_embargo_end)
-                SQL,
-                [
-                    'property_level' => $this->propertyLevelId,
-                    'property_embargo_start' => $this->propertyEmbargoStartId,
-                    'property_embargo_end' => $this->propertyEmbargoEndId,
-                ],
-                [
-                    'property_level' => $intType,
-                    'property_embargo_start' => $intType,
-                    'property_embargo_end' => $intType,
-                ]
-            );
-
-            // The values are rewritten without type "edtf", so remove the index
-            // of module DataTypeEdtf too, even inactive.
-            $tables = $this->hasNumericDataTypes ? ['numeric_data_types_timestamp', 'numeric_data_types_interval'] : [];
-            if ($this->connection->fetchOne("SHOW TABLES LIKE 'data_type_edtf'")) {
-                $tables[] = 'data_type_edtf';
-            }
-            foreach ($tables as $table) {
-                $this->connection->executeStatement(
-                    <<<SQL
-                    DELETE `$table`
-                    FROM `$table`
-                    JOIN `access_status` ON `access_status`.`id` = `$table`.`resource_id`
-                    WHERE `$table`.`property_id` IN (:property_embargo_start, :property_embargo_end)
-                    SQL,
-                    [
-                        'property_embargo_start' => $this->propertyEmbargoStartId,
-                        'property_embargo_end' => $this->propertyEmbargoEndId,
-                    ],
-                    [
-                        'property_embargo_start' => $intType,
-                        'property_embargo_end' => $intType,
-                    ]
-                );
-            }
+        $this->connection->transactional(function () use ($quotedList, $intType, $strType, $timestampType, $intervalType, $openIntervalType, $isSingleProperty, $useNumeric) {
+            $this->deleteAccessPropertyValues([
+                $this->propertyLevelId,
+                $this->propertyEmbargoStartId,
+                $this->propertyEmbargoEndId,
+            ]);
 
             // Set all levels.
             $this->connection->executeStatement(
@@ -288,8 +264,8 @@ trait AccessPropertiesTrait
                 ]
             );
 
-            $start = $this->embargoDateSql('`access_status`.`embargo_start_set`');
-            $end = $this->embargoDateSql('`access_status`.`embargo_end_set`');
+            $start = $this->embargoDateSql('`access_status`.`embargo_start_set`', false);
+            $end = $this->embargoDateSql('`access_status`.`embargo_end_set`', true);
 
             if ($isSingleProperty) {
                 // A single value: "start/end", "start/.." or the end alone.
@@ -301,7 +277,7 @@ trait AccessPropertiesTrait
                         :property_embargo,
                         CASE
                             WHEN `access_status`.`embargo_start_set` IS NULL THEN :timestamp_type
-                            WHEN `access_status`.`embargo_end_set` IS NULL THEN 'literal'
+                            WHEN `access_status`.`embargo_end_set` IS NULL THEN :open_interval_type
                             ELSE :interval_type
                         END,
                         CASE
@@ -318,14 +294,16 @@ trait AccessPropertiesTrait
                         'property_embargo' => $this->propertyEmbargoEndId,
                         'timestamp_type' => $timestampType,
                         'interval_type' => $intervalType,
+                        'open_interval_type' => $openIntervalType,
                     ],
                     [
                         'property_embargo' => $intType,
                         'timestamp_type' => $strType,
                         'interval_type' => $strType,
+                        'open_interval_type' => $strType,
                     ]
                 );
-                if ($this->hasNumericDataTypes) {
+                if ($useNumeric) {
                     $this->connection->executeStatement(
                         <<<SQL
                         INSERT INTO `numeric_data_types_timestamp` (`resource_id`, `property_id`, `value`)
@@ -374,7 +352,7 @@ trait AccessPropertiesTrait
                         'timestamp_type' => $strType,
                     ]
                 );
-                if ($this->hasNumericDataTypes) {
+                if ($useNumeric) {
                     $this->connection->executeStatement(
                         <<<SQL
                         INSERT INTO `numeric_data_types_timestamp` (`resource_id`, `property_id`, `value`)
@@ -389,21 +367,95 @@ trait AccessPropertiesTrait
             }
         });
 
+        if ($this->edtfDataType) {
+            $this->indexEdtfValues();
+        }
+
         return $this;
+    }
+
+    /**
+     * Remove the values of properties of all resources with an access status.
+     *
+     * The indexes of modules NumericDataTypes and DataTypeEdtf are removed too,
+     * even when the modules are inactive.
+     */
+    protected function deleteAccessPropertyValues(array $propertyIds): void
+    {
+        $propertyIds = array_values(array_unique(array_filter(array_map('intval', $propertyIds))));
+        if (!$propertyIds) {
+            return;
+        }
+        $tables = ['value'];
+        foreach (['numeric_data_types_timestamp', 'numeric_data_types_interval', 'data_type_edtf'] as $table) {
+            if ($this->connection->fetchOne('SHOW TABLES LIKE ' . $this->connection->quote($table))) {
+                $tables[] = $table;
+            }
+        }
+        foreach ($tables as $table) {
+            $this->connection->executeStatement(
+                <<<SQL
+                DELETE `$table`
+                FROM `$table`
+                JOIN `access_status` ON `access_status`.`id` = `$table`.`resource_id`
+                WHERE `$table`.`property_id` IN (:property_ids)
+                SQL,
+                ['property_ids' => $propertyIds],
+                ['property_ids' => \Doctrine\DBAL\Connection::PARAM_INT_ARRAY]
+            );
+        }
+    }
+
+    /**
+     * Fill the index of module DataTypeEdtf for the embargo values.
+     */
+    protected function indexEdtfValues(): void
+    {
+        $rows = $this->connection->executeQuery(
+            <<<'SQL'
+            SELECT `value`.`resource_id`, `value`.`property_id`, `value`.`value`
+            FROM `value`
+            JOIN `access_status` ON `access_status`.`id` = `value`.`resource_id`
+            WHERE `value`.`property_id` IN (:property_ids)
+                AND `value`.`type` = 'edtf'
+            SQL,
+            ['property_ids' => array_unique([$this->propertyEmbargoStartId, $this->propertyEmbargoEndId])],
+            ['property_ids' => \Doctrine\DBAL\Connection::PARAM_INT_ARRAY]
+        );
+        $insert = function (array $sqlValues): void {
+            $this->connection->executeStatement(
+                'INSERT INTO `data_type_edtf` (`resource_id`, `property_id`, `value_min_date`, `value_min_time`, `value_max_date`, `value_max_time`) VALUES '
+                . implode(', ', $sqlValues)
+            );
+        };
+        $sqlValues = [];
+        while ($row = $rows->fetchAssociative()) {
+            $bounds = array_map('intval', $this->edtfDataType->getValueBounds($row['value']));
+            $sqlValues[] = '(' . (int) $row['resource_id'] . ', ' . (int) $row['property_id'] . ', ' . implode(', ', $bounds) . ')';
+            if (count($sqlValues) >= 1000) {
+                $insert($sqlValues);
+                $sqlValues = [];
+            }
+        }
+        if ($sqlValues) {
+            $insert($sqlValues);
+        }
     }
 
     /**
      * Build the sql expression of an embargo date as an iso value.
      *
      * Partial dates stored in datetime columns ("2070-00-00") are reduced to
-     * the year or the year-month.
+     * the year or the year-month. The time is skipped when it is the first
+     * instant of the day for the start or the last one for the end.
      */
-    protected function embargoDateSql(string $column): string
+    protected function embargoDateSql(string $column, bool $isEnd): string
     {
+        $time = $isEnd ? '23:59:59' : '00:00:00';
         return "CASE
             WHEN MONTH($column) = 0 THEN CAST(YEAR($column) AS CHAR)
             WHEN DAYOFMONTH($column) = 0 THEN DATE_FORMAT($column, '%Y-%m')
-            WHEN TIME($column) = '00:00:00' THEN DATE_FORMAT($column, '%Y-%m-%d')
+            WHEN TIME($column) = '$time' THEN DATE_FORMAT($column, '%Y-%m-%d')
             ELSE DATE_FORMAT($column, '%Y-%m-%dT%H:%i:%s')
         END";
     }

@@ -241,6 +241,37 @@ class ConfigForm extends Form
                 ],
             ])
 
+            // Not settings: options used when the properties change.
+            ->add([
+                'name' => 'access_property_transfer',
+                'type' => CommonElement\OptionalCheckbox::class,
+                'options' => [
+                    'element_group' => 'rights',
+                    'tab' => 'access-settings',
+                    'label' => 'When the properties, the labels or the data type change, move the access statuses into the new properties', // @translate
+                    'info' => 'The values of the new properties are replaced, so the move is skipped when a new property already has values: use properties dedicated to the access.', // @translate
+                ],
+                'attributes' => [
+                    'id' => 'access_property_transfer',
+                    'class' => 'access-property',
+                    'value' => '1',
+                ],
+            ])
+            ->add([
+                'name' => 'access_property_remove_previous',
+                'type' => CommonElement\OptionalCheckbox::class,
+                'options' => [
+                    'element_group' => 'rights',
+                    'tab' => 'access-settings',
+                    'label' => 'Remove the values of the previous properties', // @translate
+                    'info' => 'Only the values of the resources with an access status are removed. Keep them if the previous properties are used for something else.', // @translate
+                ],
+                'attributes' => [
+                    'id' => 'access_property_remove_previous',
+                    'class' => 'access-property',
+                ],
+            ])
+
             ->add([
                 'name' => 'access_property_show_in_advanced_tab',
                 'type' => CommonElement\OptionalCheckbox::class,

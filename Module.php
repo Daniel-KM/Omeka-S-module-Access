@@ -1045,6 +1045,40 @@ class Module extends AbstractModule
 
 
 
+    /**
+     * List the new access properties that already have values.
+     *
+     * The transfer removes all the values of the access properties, so a new
+     * property, not used for the access before, should be empty.
+     *
+     * @return string[] Terms with their count of values.
+     */
+    protected function filledNewAccessProperties(array $oldValues): array
+    {
+        $services = $this->getServiceLocator();
+        $settings = $services->get('Omeka\Settings');
+        $easyMeta = $services->get('Common\EasyMeta');
+        $keys = ['access_property_level', 'access_property_embargo_start', 'access_property_embargo_end'];
+        $oldTerms = empty($oldValues['access_property'])
+            ? []
+            : array_map(fn ($key) => $oldValues[$key] ?? null, $keys);
+        $result = [];
+        foreach (array_unique(array_map(fn ($key) => $settings->get($key), $keys)) as $term) {
+            $propertyId = $term && !in_array($term, $oldTerms, true) ? $easyMeta->propertyId($term) : null;
+            if (!$propertyId) {
+                continue;
+            }
+            $count = (int) $services->get('Omeka\Connection')->fetchOne(
+                'SELECT COUNT(*) FROM `value` WHERE `property_id` = ?',
+                [$propertyId]
+            );
+            if ($count) {
+                $result[] = sprintf('%s (%d)', $term, $count);
+            }
+        }
+        return $result;
+    }
+
     public function handleConfigForm(AbstractController $controller)
     {
         $services = $this->getServiceLocator();
@@ -1069,18 +1103,46 @@ class Module extends AbstractModule
             return false;
         }
 
-        // Warn about reindex when sensitive options changed.
-        $changed = [];
+        // When the properties change in property mode, move the statuses into
+        // the new properties, else a rebuild would read empty properties.
+        $changed = false;
         foreach ($reindexTracked as $key) {
             if ($oldValues[$key] !== $settings->get($key)) {
-                $changed[] = $key;
+                $changed = true;
+                break;
             }
         }
-        if ($changed) {
+        if ($changed && $settings->get('access_property')) {
+            $post = $controller->getRequest()->getPost();
             $messenger = $services->get('ControllerPluginManager')->get('messenger');
-            $messenger->addWarning(new PsrMessage(
-                'Access settings affecting indexation changed. You should reindex metadata via the job "Reindex database" in the tab Tasks.' // @translate
-            ));
+            $filledTerms = empty($post['access_property_transfer']) ? [] : $this->filledNewAccessProperties($oldValues);
+            if ($filledTerms) {
+                $messenger->addError(new PsrMessage(
+                    'The access statuses were not moved, because the new properties already have values that would be removed: {properties}. Choose a property dedicated to the access or empty it, then use the task "Rebuild access index" with the option to copy the access statuses into the properties.', // @translate
+                    ['properties' => implode(', ', $filledTerms)]
+                ));
+            } elseif (empty($post['access_property_transfer'])) {
+                $messenger->addWarning(new PsrMessage(
+                    'The access properties changed, but the access statuses were not moved. Use the task "Rebuild access index" with the option to copy the access statuses into the properties.' // @translate
+                ));
+            } else {
+                $job = $services->get(\Omeka\Job\Dispatcher::class)
+                    ->dispatch(\Access\Job\AccessStatusRebuild::class, [
+                        'from_properties' => $oldValues,
+                        'remove_previous' => !empty($post['access_property_remove_previous']),
+                    ]);
+                $urlHelper = $services->get('ViewHelperManager')->get('url');
+                $message = new PsrMessage(
+                    'Moving the access statuses into the properties in a background job ({link_job}job #{job_id}{link_end}).', // @translate
+                    [
+                        'link_job' => sprintf('<a href="%s">', htmlspecialchars($urlHelper('admin/id', ['controller' => 'job', 'id' => $job->getId()]))),
+                        'job_id' => $job->getId(),
+                        'link_end' => '</a>',
+                    ]
+                );
+                $message->setEscapeHtml(false);
+                $messenger->addSuccess($message);
+            }
         }
 
         $this->autoDetectTrustedProxy();
@@ -1144,7 +1206,9 @@ class Module extends AbstractModule
             $message->setEscapeHtml(false);
             $messenger->addSuccess($message);
         } elseif ($isRebuild || $isReset) {
-            $args = [];
+            $args = [
+                'copy_to_properties' => !empty($post['access_reindex']['copy_to_properties']),
+            ];
             if ($isReset) {
                 $args['reset'] = array_values(array_intersect(
                     ['item_sets', 'items', 'media'],
@@ -2403,8 +2467,12 @@ class Module extends AbstractModule
     {
         $process = $event->getParam('process');
         if ($process === 'access_reindex') {
+            $params = $event->getParam('params');
+            $options = $params['module_tasks']['access_reindex_settings'] ?? [];
             $event->setParam('job', \Access\Job\AccessStatusRebuild::class);
-            $event->setParam('args', []);
+            $event->setParam('args', [
+                'copy_to_properties' => !empty($options['copy_to_properties']),
+            ]);
         }
     }
 

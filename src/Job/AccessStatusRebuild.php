@@ -50,11 +50,41 @@ class AccessStatusRebuild extends AbstractJob
             );
         }
 
-        // Restore the property values from the own statuses, for example after
-        // a bug that removed them, before the sync from the properties below.
-        if ($this->getArg('copy_to_properties') && $settings->get('access_property')) {
-            $this->connection = $connection;
-            $this->logger = $logger;
+        $this->connection = $connection;
+        $this->logger = $logger;
+        $isPropertyMode = (bool) $settings->get('access_property');
+        $previous = $this->getArg('from_properties');
+        $isTransfer = $isPropertyMode && is_array($previous);
+
+        if ($isTransfer) {
+            // Move the statuses from the previous properties to the current
+            // ones: read the previous values (unless the property mode was
+            // off), then write the current values with the current format.
+            $wasPropertyMode = !empty($previous['access_property']);
+            if ($wasPropertyMode) {
+                $this->resyncFromProperties($previous);
+            }
+            if ($this->prepareProperties(true)) {
+                $this->copyIndexIntoPropertyValues();
+                $logger->notice(
+                    'The access statuses were copied into the property values.' // @translate
+                );
+                if ($wasPropertyMode && $this->getArg('remove_previous')) {
+                    $easyMeta = $services->get('Common\EasyMeta');
+                    $keys = ['access_property_level', 'access_property_embargo_start', 'access_property_embargo_end'];
+                    $previousIds = array_map(fn ($key) => $easyMeta->propertyId($previous[$key] ?? null), $keys);
+                    $removedIds = array_diff(array_filter($previousIds), [$this->propertyLevelId, $this->propertyEmbargoStartId, $this->propertyEmbargoEndId]);
+                    if ($removedIds) {
+                        $this->deleteAccessPropertyValues($removedIds);
+                        $logger->notice(
+                            'The values of the previous access properties were removed.' // @translate
+                        );
+                    }
+                }
+            }
+        } elseif ($isPropertyMode && $this->getArg('copy_to_properties')) {
+            // Restore the property values from the own statuses, for example
+            // after a bug that removed them, before the sync below.
             if ($this->prepareProperties(true)) {
                 $this->copyIndexIntoPropertyValues();
                 $logger->notice(
@@ -97,32 +127,16 @@ class AccessStatusRebuild extends AbstractJob
                 )));
                 $cascade->clearPropertyValues($reset, $propertyIds);
             }
-        } elseif ($settings->get('access_property')) {
+        } elseif ($isPropertyMode && !$isTransfer && $this->getArg('resync_properties', true)) {
             // In property-storage mode, resync the "set" columns from the
             // property values first, so a bulk edit of the properties that
             // bypassed the resource save events is taken into account.
-            $easyMeta = $services->get('Common\EasyMeta');
-            $levelPropertyId = $easyMeta->propertyId($settings->get('access_property_level'));
-            if ($levelPropertyId) {
-                // access_property_levels maps the canonical level to its label
-                // used as the property value; invert it to value => level.
-                $levels = ['free' => 'free', 'reserved' => 'reserved', 'protected' => 'protected', 'forbidden' => 'forbidden'];
-                $labels = array_intersect_key(array_replace($levels, $settings->get('access_property_levels', [])), $levels);
-                $valueToLevel = [];
-                foreach ($labels as $level => $label) {
-                    $valueToLevel[(string) $label] = $level;
-                }
-                $cascade->resyncSetFromProperties(
-                    $levelPropertyId,
-                    $valueToLevel,
-                    $easyMeta->propertyId($settings->get('access_property_embargo_start')),
-                    $easyMeta->propertyId($settings->get('access_property_embargo_end')),
-                    $services->get('Omeka\DataTypeManager')->has('edtf')
-                );
-                $logger->info(
-                    'Updated the access levels from the property values.' // @translate
-                );
-            }
+            $this->resyncFromProperties([
+                'access_property_level' => $settings->get('access_property_level'),
+                'access_property_levels' => $settings->get('access_property_levels', []),
+                'access_property_embargo_start' => $settings->get('access_property_embargo_start'),
+                'access_property_embargo_end' => $settings->get('access_property_embargo_end'),
+            ], true);
         }
 
         $cascade->recomputeAll();
@@ -163,6 +177,77 @@ class AccessStatusRebuild extends AbstractJob
 
         $logger->info(
             'End of the access rebuild.' // @translate
+        );
+    }
+
+    /**
+     * Update the "set" columns from the values of the specified properties.
+     *
+     * @param array $properties The settings of the properties.
+     * @param bool $checkValues Skip when the properties have no value while
+     *   some resources have an access status, for example after a change of
+     *   the properties, else all the statuses would be reset.
+     */
+    protected function resyncFromProperties(array $properties, bool $checkValues = false): void
+    {
+        $services = $this->getServiceLocator();
+        $easyMeta = $services->get('Common\EasyMeta');
+        $levelPropertyId = $easyMeta->propertyId($properties['access_property_level'] ?? null);
+        if (!$levelPropertyId) {
+            return;
+        }
+        $embargoStartPropertyId = $easyMeta->propertyId($properties['access_property_embargo_start'] ?? null);
+        $embargoEndPropertyId = $easyMeta->propertyId($properties['access_property_embargo_end'] ?? null);
+
+        if ($checkValues) {
+            $hasValues = $this->connection->executeQuery(
+                <<<'SQL'
+                SELECT 1
+                FROM `value`
+                JOIN `access_status` ON `access_status`.`id` = `value`.`resource_id`
+                WHERE `value`.`property_id` IN (:property_ids)
+                LIMIT 1
+                SQL,
+                ['property_ids' => array_filter([$levelPropertyId, $embargoStartPropertyId, $embargoEndPropertyId])],
+                ['property_ids' => \Doctrine\DBAL\Connection::PARAM_INT_ARRAY]
+            )->fetchOne();
+            $hasStatuses = $this->connection->fetchOne(
+                <<<'SQL'
+                SELECT 1
+                FROM `access_status`
+                WHERE `level_set` <> 'free'
+                    OR `embargo_start_set` IS NOT NULL
+                    OR `embargo_end_set` IS NOT NULL
+                LIMIT 1
+                SQL
+            );
+            if (!$hasValues && $hasStatuses) {
+                $this->logger->warn(
+                    'The access properties have no value, but some resources have an access status, so the statuses were not updated from the properties. Check the option to copy the access statuses into the properties to fill them.' // @translate
+                );
+                return;
+            }
+        }
+
+        // access_property_levels maps the canonical level to its label used as
+        // the property value; invert it to value => level.
+        $levels = ['free' => 'free', 'reserved' => 'reserved', 'protected' => 'protected', 'forbidden' => 'forbidden'];
+        $labels = array_intersect_key(array_replace($levels, (array) ($properties['access_property_levels'] ?? [])), $levels);
+        $valueToLevel = [];
+        // A label shared by two levels maps to the first one, like the resource
+        // save (array_search).
+        foreach ($labels as $level => $label) {
+            $valueToLevel[(string) $label] ??= $level;
+        }
+        $services->get(AccessCascade::class)->resyncSetFromProperties(
+            $levelPropertyId,
+            $valueToLevel,
+            $embargoStartPropertyId,
+            $embargoEndPropertyId,
+            $services->get('Omeka\DataTypeManager')->has('edtf')
+        );
+        $this->logger->info(
+            'Updated the access levels from the property values.' // @translate
         );
     }
 }

@@ -30,6 +30,17 @@ class AccessReindexFieldset extends Fieldset
                 ],
             ])
             ->add([
+                'name' => 'copy_to_properties',
+                'type' => CommonElement\OptionalCheckbox::class,
+                'options' => [
+                    'label' => 'Copy the access statuses into the properties first', // @translate
+                    'info' => 'In property mode, rewrite the values of the access properties from the access statuses, for example after a change of the properties or when values were removed.', // @translate
+                ],
+                'attributes' => [
+                    'id' => 'access_copy_to_properties',
+                ],
+            ])
+            ->add([
                 'name' => 'process_rebuild',
                 'type' => Element\Submit::class,
                 'options' => [
