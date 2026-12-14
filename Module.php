@@ -84,10 +84,10 @@ class Module extends AbstractModule
 
         $errors = [];
 
-        if (!method_exists($this, 'checkModuleActiveVersion') || !$this->checkModuleActiveVersion('Common', '3.4.96')) {
+        if (!method_exists($this, 'checkModuleActiveVersion') || !$this->checkModuleActiveVersion('Common', '3.4.98')) {
             $message = new \Omeka\Stdlib\Message(
                 $translator->translate('The module %1$s should be upgraded to version %2$s or later.'), // @translate
-                'Common', '3.4.96'
+                'Common', '3.4.98'
             );
             $errors[] = (string) $message;
         }
@@ -112,9 +112,7 @@ class Module extends AbstractModule
             throw new \Omeka\Module\Exception\ModuleCannotInstallException(implode("\n", $errors));
         }
 
-        /** @var bool $skipMessage */
-        $skipMessage = true;
-        require __DIR__ . '/data/scripts/upgrade_vocabulary.php';
+        $this->getManageModuleAndResources()->updateVocabularies(__NAMESPACE__);
     }
 
     protected function preUninstall(): void
@@ -533,7 +531,7 @@ class Module extends AbstractModule
         $settings->set('access_htaccess_types', ['original', 'large']);
         $this->manageHtaccess(['original', 'large']);
 
-        $this->autoDetectTrustedProxy();
+        \Common\Stdlib\TrustedProxies::autoDetect($this->getServiceLocator());
 
         $this->recommendSpamGuard();
     }
@@ -566,40 +564,6 @@ class Module extends AbstractModule
             : $messenger->addNotice(new PsrMessage(
                 'To open access requests to any visitor with modes "email" or "token", install the module SpamGuard first: it is the only anti-spam protection for anonymous requests.' // @translate
             ));
-    }
-
-    /**
-     * Auto-fill the trusted proxies of the main settings from the current admin
-     * request when the list is empty and proxy headers are present. Shared by
-     * install, upgrade and config form handling.
-     */
-    public function autoDetectTrustedProxy(): bool
-    {
-        $services = $this->getServiceLocator();
-        $settings = $services->get('Omeka\Settings');
-
-        if ($services->get('Omeka\ClientIp')->getTrustedProxies()) {
-            return false;
-        }
-
-        $hasProxyHeader = !empty($_SERVER['HTTP_X_FORWARDED_FOR'])
-            || !empty($_SERVER['HTTP_X_REAL_IP']);
-        $remote = $_SERVER['REMOTE_ADDR'] ?? null;
-        if (!$hasProxyHeader
-            || !$remote
-            || !filter_var($remote, FILTER_VALIDATE_IP)
-        ) {
-            return false;
-        }
-
-        $settings->set('trusted_proxies', [$remote]);
-        $services->get('ControllerPluginManager')->get('messenger')->addSuccess(
-            new PsrMessage(
-                'Trusted proxy automatically detected and added to the security section of the main settings: {ip}. Review and adjust the list if more than one proxy is involved.', // @translate
-                ['ip' => $remote]
-            )
-        );
-        return true;
     }
 
     public function onBootstrap(MvcEvent $event): void
@@ -1145,7 +1109,7 @@ class Module extends AbstractModule
             }
         }
 
-        $this->autoDetectTrustedProxy();
+        \Common\Stdlib\TrustedProxies::autoDetect($this->getServiceLocator());
 
         // Write the .htaccess rule according to the saved setting.
         if (!$settings->get('access_htaccess_skip')) {
