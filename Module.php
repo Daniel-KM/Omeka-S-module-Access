@@ -605,6 +605,12 @@ class Module extends AbstractModule
     {
         parent::onBootstrap($event);
 
+        // The modules after this one may set their store, so check it again on
+        // route.
+        $this->wrapRemoteStore();
+        $event->getApplication()->getEventManager()
+            ->attach(MvcEvent::EVENT_ROUTE, fn () => $this->wrapRemoteStore(), 10000);
+
         /** @var \Omeka\Permissions\Acl $acl */
         $services = $this->getServiceLocator();
         $acl = $services->get('Omeka\Acl');
@@ -2763,6 +2769,43 @@ class Module extends AbstractModule
      * downloadable directly, whatever the access level of the original.
      */
     /**
+     * Wrap a remote store that is not declared in the config of the module.
+     *
+     * @see \Access\Service\File\Store\RemoteStoreDelegatorFactory
+     */
+    public function wrapRemoteStore(): void
+    {
+        $services = $this->getServiceLocator();
+        // The service manager has no public method to resolve an alias.
+        $read = \Closure::bind(function (): array {
+            $name = $this->aliases['Omeka\File\Store'] ?? 'Omeka\File\Store';
+            return [$name, $this->delegators[$name] ?? [], $this->services[$name] ?? null];
+        }, $services, \Laminas\ServiceManager\ServiceManager::class);
+        [$name, $delegators, $instance] = $read();
+
+        if ($name === \Omeka\File\Store\Local::class
+            || in_array(Service\File\Store\RemoteStoreDelegatorFactory::class, $delegators, true)
+        ) {
+            return;
+        }
+
+        if ($instance === null) {
+            $services->addDelegator($name, Service\File\Store\RemoteStoreDelegatorFactory::class);
+            return;
+        }
+
+        if ($instance instanceof \Omeka\File\Store\Local || $instance instanceof \Access\File\Store\RemoteStore) {
+            return;
+        }
+
+        // The store is already created, so replace it.
+        $allowOverride = $services->getAllowOverride();
+        $services->setAllowOverride(true);
+        $services->setService($name, new \Access\File\Store\RemoteStore($instance, $services->get('Omeka\Settings'), $services));
+        $services->setAllowOverride($allowOverride);
+    }
+
+    /**
      * Warn about the protection of the files of a remote store.
      */
     protected function checkRemoteStore(): void
@@ -2807,6 +2850,15 @@ class Module extends AbstractModule
 
         $missing = array_values(array_diff($dirs, $covered));
         if (!$missing) {
+            return;
+        }
+
+        // The folders of a remote store cannot be checked locally.
+        if ($services->get('Omeka\File\Store') instanceof \Access\File\Store\RemoteStore) {
+            $messenger->addWarning(new PsrMessage(
+                'The module Derivative Media may store files in folders that are not protected: {dirs}. Add them to the option "Custom directory paths to protect via .htaccess" below.', // @translate
+                ['dirs' => implode(', ', $missing)]
+            ));
             return;
         }
 
