@@ -358,8 +358,8 @@ return [
             ],
             'access_property_level_datatype' => null,
 
-            'access_property_embargo_start' => 'curation:start',
-            'access_property_embargo_end' => 'curation:end',
+            'access_property_embargo_start' => 'curation:embargo',
+            'access_property_embargo_end' => 'curation:embargo',
 
             'access_property_show_in_advanced_tab' => false,
 

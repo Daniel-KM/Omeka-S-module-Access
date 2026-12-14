@@ -266,14 +266,18 @@ class AccessCascade
         // datetime (floor for the start, ceil for the end); an unrecognized
         // format becomes NULL, so a stray value neither crashes the migration
         // nor sets a bogus embargo.
+        [$startSql, $endSql] = EmbargoValue::sql(
+            "REPLACE(`value`.`value`, 'T', ' ')",
+            $embargoStartPropertyId === $embargoEndPropertyId
+        );
         foreach ([
-            'embargo_start_set' => [$embargoStartPropertyId, false],
-            'embargo_end_set' => [$embargoEndPropertyId, true],
-        ] as $column => [$propertyId, $isEnd]) {
+            'embargo_start_set' => [$embargoStartPropertyId, false, $startSql],
+            'embargo_end_set' => [$embargoEndPropertyId, true, $endSql],
+        ] as $column => [$propertyId, $isEnd, $dateSql]) {
             if (!$propertyId) {
                 continue;
             }
-            $value = $this->normalizeIsoDateSql("REPLACE(`value`.`value`, 'T', ' ')", $isEnd);
+            $value = $this->normalizeIsoDateSql($dateSql, $isEnd);
             $this->connection->executeStatement(
                 <<<SQL
                 UPDATE `access_status`

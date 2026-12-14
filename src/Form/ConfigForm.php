@@ -229,6 +229,7 @@ class ConfigForm extends Form
                     'element_group' => 'rights',
                     'tab' => 'access-settings',
                     'label' => 'Set property to use for embargo end', // @translate
+                    'info' => 'When the start and the end use the same property, the value is an interval "start/end" (open side: ".."), or a single date for the end.', // @translate
                     'term_as_value' => true,
                     'empty_option' => '',
                 ],

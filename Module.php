@@ -29,6 +29,7 @@ use Access\Api\Representation\AccessStatusRepresentation;
 use Access\Entity\AccessRequest;
 use Access\Entity\AccessStatus;
 use Access\Form\Admin\BatchEditFieldset;
+use Access\Stdlib\EmbargoValue;
 use Access\Stdlib\IpRange;
 use Common\Stdlib\PsrMessage;
 use Common\TraitModule;
@@ -1646,19 +1647,20 @@ class Module extends AbstractModule
                 $levelType = $levelValue ? $levelValue->type() : null;
             }
             $embargoStartProperty = $accessViaProperty ? $settings->get('access_property_embargo_start') : null;
+            $embargoEndProperty = $accessViaProperty ? $settings->get('access_property_embargo_end') : null;
+            $isSingleEmbargoProperty = $embargoStartProperty === $embargoEndProperty;
             if ($embargoStartProperty) {
                 $embargoStartIsSet = true;
                 $embargoStartValue = $representation->value($embargoStartProperty);
                 $embargoStartVal = $embargoStartValue ? (string) $embargoStartValue->value() : null;
-                $embargoStart = $embargoStartVal ?: null;
+                $embargoStart = $embargoStartVal ? EmbargoValue::start($embargoStartVal, $isSingleEmbargoProperty) : null;
                 $embargoStartType = $embargoStartValue ? $embargoStartValue->type() : null;
             }
-            $embargoEndProperty = $accessViaProperty ? $settings->get('access_property_embargo_end') : null;
             if ($embargoEndProperty) {
                 $embargoEndIsSet = true;
                 $embargoEndValue = $representation->value($embargoEndProperty);
                 $embargoEndVal = $embargoEndValue ? (string) $embargoEndValue->value() : null;
-                $embargoEnd = $embargoEndVal ?: null;
+                $embargoEnd = $embargoEndVal ? EmbargoValue::end($embargoEndVal) : null;
                 $embargoEndType = $embargoEndValue ? $embargoEndValue->type() : null;
             }
             $accessStatusValues = [

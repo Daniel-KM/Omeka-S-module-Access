@@ -206,15 +206,14 @@ trait AccessPropertiesTrait
 
         $intType = \Doctrine\DBAL\ParameterType::INTEGER;
         $strType = \Doctrine\DBAL\ParameterType::STRING;
-        $embargoStartType = $this->hasNumericDataTypes
-            ? 'numeric:timestamp' : 'literal';
-        $embargoEndType = $this->hasNumericDataTypes
-            ? 'numeric:timestamp' : 'literal';
+        $timestampType = $this->hasNumericDataTypes ? 'numeric:timestamp' : 'literal';
+        $intervalType = $this->hasNumericDataTypes ? 'numeric:interval' : 'literal';
+        $isSingleProperty = $this->propertyEmbargoStartId === $this->propertyEmbargoEndId;
 
         // Each statement is executed separately: PDO emulated prepares does not
         // reliably bind named params across multiple statements in one call.
 
-        $this->connection->transactional(function () use ($quotedList, $intType, $strType, $embargoStartType, $embargoEndType) {
+        $this->connection->transactional(function () use ($quotedList, $intType, $strType, $timestampType, $intervalType, $isSingleProperty) {
             // Remove all level and embargo values.
             $this->connection->executeStatement(
                 <<<SQL
@@ -237,23 +236,24 @@ trait AccessPropertiesTrait
             );
 
             if ($this->hasNumericDataTypes) {
-                $this->connection->executeStatement(
-                    <<<SQL
-                    DELETE `numeric_data_types_timestamp`
-                    FROM `numeric_data_types_timestamp`
-                    JOIN `resource` ON `resource`.`id` = `numeric_data_types_timestamp`.`resource_id`
-                    JOIN `access_status` ON `access_status`.`id` = `numeric_data_types_timestamp`.`resource_id`
-                    WHERE `numeric_data_types_timestamp`.`property_id` IN (:property_embargo_start, :property_embargo_end)
-                    SQL,
-                    [
-                        'property_embargo_start' => $this->propertyEmbargoStartId,
-                        'property_embargo_end' => $this->propertyEmbargoEndId,
-                    ],
-                    [
-                        'property_embargo_start' => $intType,
-                        'property_embargo_end' => $intType,
-                    ]
-                );
+                foreach (['numeric_data_types_timestamp', 'numeric_data_types_interval'] as $table) {
+                    $this->connection->executeStatement(
+                        <<<SQL
+                        DELETE `$table`
+                        FROM `$table`
+                        JOIN `access_status` ON `access_status`.`id` = `$table`.`resource_id`
+                        WHERE `$table`.`property_id` IN (:property_embargo_start, :property_embargo_end)
+                        SQL,
+                        [
+                            'property_embargo_start' => $this->propertyEmbargoStartId,
+                            'property_embargo_end' => $this->propertyEmbargoEndId,
+                        ],
+                        [
+                            'property_embargo_start' => $intType,
+                            'property_embargo_end' => $intType,
+                        ]
+                    );
+                }
             }
 
             // Set all levels.
@@ -284,120 +284,123 @@ trait AccessPropertiesTrait
                 ]
             );
 
-            // Set embargo start.
-            $this->connection->executeStatement(
-                <<<SQL
-                INSERT INTO `value` (`resource_id`, `property_id`, `type`, `value`, `is_public`)
-                SELECT
-                    `access_status`.`id`,
-                    :property_embargo_start,
-                    :embargo_start_type,
-                    IF(TIME(`access_status`.`embargo_start_set`) = '00:00:00',
-                        CAST(DATE(`access_status`.`embargo_start_set`) AS CHAR),
-                        CAST(`access_status`.`embargo_start_set` AS CHAR)),
-                    1
-                FROM `access_status`
-                WHERE `access_status`.`embargo_start_set` IS NOT NULL
-                SQL,
-                [
-                    'property_embargo_start' => $this->propertyEmbargoStartId,
-                    'embargo_start_type' => $embargoStartType,
-                ],
-                [
-                    'property_embargo_start' => $intType,
-                    'embargo_start_type' => $strType,
-                ]
-            );
+            $start = $this->embargoDateSql('`access_status`.`embargo_start_set`');
+            $end = $this->embargoDateSql('`access_status`.`embargo_end_set`');
 
-            if ($this->hasNumericDataTypes) {
+            if ($isSingleProperty) {
+                // A single value: "start/end", "start/.." or the end alone.
                 $this->connection->executeStatement(
                     <<<SQL
-                    INSERT INTO `numeric_data_types_timestamp` (`resource_id`, `property_id`, `value`)
-                    SELECT `access_status`.`id`, :property_embargo_start, UNIX_TIMESTAMP(`access_status`.`embargo_start_set`)
+                    INSERT INTO `value` (`resource_id`, `property_id`, `type`, `value`, `is_public`)
+                    SELECT
+                        `access_status`.`id`,
+                        :property_embargo,
+                        CASE
+                            WHEN `access_status`.`embargo_start_set` IS NULL THEN :timestamp_type
+                            WHEN `access_status`.`embargo_end_set` IS NULL THEN 'literal'
+                            ELSE :interval_type
+                        END,
+                        CASE
+                            WHEN `access_status`.`embargo_start_set` IS NULL THEN $end
+                            WHEN `access_status`.`embargo_end_set` IS NULL THEN CONCAT($start, '/..')
+                            ELSE CONCAT($start, '/', $end)
+                        END,
+                        1
                     FROM `access_status`
                     WHERE `access_status`.`embargo_start_set` IS NOT NULL
-                        AND UNIX_TIMESTAMP(`access_status`.`embargo_start_set`) IS NOT NULL
+                        OR `access_status`.`embargo_end_set` IS NOT NULL
                     SQL,
-                    ['property_embargo_start' => $this->propertyEmbargoStartId],
-                    ['property_embargo_start' => $intType]
+                    [
+                        'property_embargo' => $this->propertyEmbargoEndId,
+                        'timestamp_type' => $timestampType,
+                        'interval_type' => $intervalType,
+                    ],
+                    [
+                        'property_embargo' => $intType,
+                        'timestamp_type' => $strType,
+                        'interval_type' => $strType,
+                    ]
                 );
+                if ($this->hasNumericDataTypes) {
+                    $this->connection->executeStatement(
+                        <<<SQL
+                        INSERT INTO `numeric_data_types_timestamp` (`resource_id`, `property_id`, `value`)
+                        SELECT `access_status`.`id`, :property_embargo, UNIX_TIMESTAMP(`access_status`.`embargo_end_set`)
+                        FROM `access_status`
+                        WHERE `access_status`.`embargo_start_set` IS NULL
+                            AND UNIX_TIMESTAMP(`access_status`.`embargo_end_set`) IS NOT NULL
+                        SQL,
+                        ['property_embargo' => $this->propertyEmbargoEndId],
+                        ['property_embargo' => $intType]
+                    );
+                    $this->connection->executeStatement(
+                        <<<SQL
+                        INSERT INTO `numeric_data_types_interval` (`resource_id`, `property_id`, `value`, `value2`)
+                        SELECT `access_status`.`id`, :property_embargo,
+                            UNIX_TIMESTAMP(`access_status`.`embargo_start_set`),
+                            UNIX_TIMESTAMP(`access_status`.`embargo_end_set`)
+                        FROM `access_status`
+                        WHERE UNIX_TIMESTAMP(`access_status`.`embargo_start_set`) IS NOT NULL
+                            AND UNIX_TIMESTAMP(`access_status`.`embargo_end_set`) IS NOT NULL
+                        SQL,
+                        ['property_embargo' => $this->propertyEmbargoEndId],
+                        ['property_embargo' => $intType]
+                    );
+                }
+                return;
             }
 
-            // Set embargo end.
-            $this->connection->executeStatement(
-                <<<SQL
-                INSERT INTO `value` (`resource_id`, `property_id`, `type`, `value`, `is_public`)
-                SELECT
-                    `access_status`.`id`,
-                    :property_embargo_end,
-                    :embargo_end_type,
-                    IF(TIME(`access_status`.`embargo_end_set`) = '00:00:00',
-                        CAST(DATE(`access_status`.`embargo_end_set`) AS CHAR),
-                        CAST(`access_status`.`embargo_end_set` AS CHAR)),
-                    1
-                FROM `access_status`
-                WHERE `access_status`.`embargo_end_set` IS NOT NULL
-                SQL,
-                [
-                    'property_embargo_end' => $this->propertyEmbargoEndId,
-                    'embargo_end_type' => $embargoEndType,
-                ],
-                [
-                    'property_embargo_end' => $intType,
-                    'embargo_end_type' => $strType,
-                ]
-            );
-
-            if ($this->hasNumericDataTypes) {
+            foreach ([
+                [$this->propertyEmbargoStartId, '`access_status`.`embargo_start_set`', $start],
+                [$this->propertyEmbargoEndId, '`access_status`.`embargo_end_set`', $end],
+            ] as [$propertyId, $column, $date]) {
                 $this->connection->executeStatement(
                     <<<SQL
-                    INSERT INTO `numeric_data_types_timestamp` (`resource_id`, `property_id`, `value`)
-                    SELECT `access_status`.`id`, :property_embargo_end, UNIX_TIMESTAMP(`access_status`.`embargo_end_set`)
+                    INSERT INTO `value` (`resource_id`, `property_id`, `type`, `value`, `is_public`)
+                    SELECT `access_status`.`id`, :property_embargo, :timestamp_type, $date, 1
                     FROM `access_status`
-                    WHERE `access_status`.`embargo_end_set` IS NOT NULL
-                        AND UNIX_TIMESTAMP(`access_status`.`embargo_end_set`) IS NOT NULL
+                    WHERE $column IS NOT NULL
                     SQL,
-                    ['property_embargo_end' => $this->propertyEmbargoEndId],
-                    ['property_embargo_end' => $intType]
+                    [
+                        'property_embargo' => $propertyId,
+                        'timestamp_type' => $timestampType,
+                    ],
+                    [
+                        'property_embargo' => $intType,
+                        'timestamp_type' => $strType,
+                    ]
                 );
+                if ($this->hasNumericDataTypes) {
+                    $this->connection->executeStatement(
+                        <<<SQL
+                        INSERT INTO `numeric_data_types_timestamp` (`resource_id`, `property_id`, `value`)
+                        SELECT `access_status`.`id`, :property_embargo, UNIX_TIMESTAMP($column)
+                        FROM `access_status`
+                        WHERE UNIX_TIMESTAMP($column) IS NOT NULL
+                        SQL,
+                        ['property_embargo' => $propertyId],
+                        ['property_embargo' => $intType]
+                    );
+                }
             }
-
-            // Strip trailing "-00-00", "-00" from partial dates produced by
-            // DATETIME columns (e.g. "2070-00-00" => "2070", "2026-09-00" => "2026-09").
-            $this->connection->executeStatement(
-                <<<SQL
-                UPDATE `value`
-                SET `value` = LEFT(`value`, LENGTH(`value`) - 6)
-                WHERE `property_id` IN (:property_embargo_start, :property_embargo_end)
-                    AND `value` LIKE '%-00-00'
-                SQL,
-                [
-                    'property_embargo_start' => $this->propertyEmbargoStartId,
-                    'property_embargo_end' => $this->propertyEmbargoEndId,
-                ],
-                [
-                    'property_embargo_start' => $intType,
-                    'property_embargo_end' => $intType,
-                ]
-            );
-            $this->connection->executeStatement(
-                <<<SQL
-                UPDATE `value`
-                SET `value` = LEFT(`value`, LENGTH(`value`) - 3)
-                WHERE `property_id` IN (:property_embargo_start, :property_embargo_end)
-                    AND `value` LIKE '%-00'
-                SQL,
-                [
-                    'property_embargo_start' => $this->propertyEmbargoStartId,
-                    'property_embargo_end' => $this->propertyEmbargoEndId,
-                ],
-                [
-                    'property_embargo_start' => $intType,
-                    'property_embargo_end' => $intType,
-                ]
-            );
         });
 
         return $this;
+    }
+
+    /**
+     * Build the sql expression of an embargo date as an iso value.
+     *
+     * Partial dates stored in datetime columns ("2070-00-00") are reduced to
+     * the year or the year-month.
+     */
+    protected function embargoDateSql(string $column): string
+    {
+        return "CASE
+            WHEN MONTH($column) = 0 THEN CAST(YEAR($column) AS CHAR)
+            WHEN DAYOFMONTH($column) = 0 THEN DATE_FORMAT($column, '%Y-%m')
+            WHEN TIME($column) = '00:00:00' THEN DATE_FORMAT($column, '%Y-%m-%d')
+            ELSE DATE_FORMAT($column, '%Y-%m-%dT%H:%i:%s')
+        END";
     }
 }
