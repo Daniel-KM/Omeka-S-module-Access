@@ -474,4 +474,14 @@ return [
             ],
         ],
     ],
+    // Rules of the module JobQueue, used only when it is installed: the
+    // periodic jobs are not queued twice.
+    'jobqueue' => [
+        'jobs' => [
+            'Access\Job\AccessEmbargoUpdate' => [
+            ],
+            'Access\Job\AccessStatusAudit' => [
+            ],
+        ],
+    ],
 ];
