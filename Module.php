@@ -2830,6 +2830,33 @@ class Module extends AbstractModule
                 'The php option "allow_url_fopen" or the php extension "curl" is required to send the protected files of a remote store, unless the store returns signed urls.' // @translate
             ));
         }
+        if (static::hasGuessableRemoteFiles($store, $services)) {
+            $messenger->addError(new PsrMessage(
+                'The files of the remote store are readable directly in the store by anybody who guesses their url, because they are not private and the module Archive Repertory keeps their original names: the reserved files are not protected. Set an expiration in the module Amazon S3 or Any Cloud to use private files and signed urls, or set Archive Repertory to hash the filenames.' // @translate
+            ));
+        }
+    }
+
+    /**
+     * Check if the files of a remote store are public with readable names.
+     *
+     * @param \Omeka\File\Store\StoreInterface $store The real store or the
+     *   store wrapped by the module.
+     */
+    public static function hasGuessableRemoteFiles($store, $services): bool
+    {
+        $realStore = $store instanceof \Access\File\Store\RemoteStore ? $store->getStore() : $store;
+        // Archive Repertory renames the files of the remote store of the module
+        // Amazon S3 only: the other stores keep the random names of Omeka.
+        if (!$realStore instanceof \AmazonS3\File\Store\AwsS3
+            || \Access\File\Store\RemoteStore::isSignedUri((string) $realStore->getUri('original/access-check.jpg'))
+        ) {
+            return false;
+        }
+        $module = $services->get('Omeka\ModuleManager')->getModule('ArchiveRepertory');
+        return $module
+            && $module->getState() === \Omeka\Module\Manager::STATE_ACTIVE
+            && $services->get('Omeka\Settings')->get('archiverepertory_media_convert') !== 'hash';
     }
 
     protected function checkDerivativeMediaFolders(): void
