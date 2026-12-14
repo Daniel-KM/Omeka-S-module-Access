@@ -52,6 +52,11 @@ class RemoteStore implements StoreInterface
      */
     protected $signatures = [];
 
+    /**
+     * @var bool
+     */
+    protected $stableUris = false;
+
     public function __construct(StoreInterface $store, Settings $settings, ServiceLocatorInterface $services)
     {
         $this->store = $store;
@@ -77,7 +82,15 @@ class RemoteStore implements StoreInterface
             || $type === $storagePath
             || !in_array($type, $this->protectedTypes(), true)
         ) {
-            return $this->store->getUri($storagePath);
+            $storeUri = $this->store->getUri($storagePath);
+            // A signed uri expires, so the module sends a new one each time.
+            return $this->stableUris && static::isSignedUri((string) $storeUri)
+                ? $this->accessUri($storagePath)
+                : $storeUri;
+        }
+
+        if ($this->stableUris) {
+            return $this->accessUri($storagePath);
         }
         // The signature allows the server, for example to create tiles, to get
         // the file for the current user, without its session.
@@ -92,11 +105,22 @@ class RemoteStore implements StoreInterface
             }
         }
 
-        $uri = $this->baseUrl() . '/access/files/'
-            . implode('/', array_map('rawurlencode', explode('/', $storagePath)));
+        $uri = $this->accessUri($storagePath);
         return $signature === null
             ? $uri
             : $uri . '?' . FileSignature::QUERY_ARG . '=' . rawurlencode($signature);
+    }
+
+    /**
+     * Return uris that do not expire, for example to build a cached manifest.
+     *
+     * The uris point to the module, that checks the rights of each request, so
+     * they can be cached and served to any user.
+     */
+    public function setStableUris(bool $stableUris): self
+    {
+        $this->stableUris = $stableUris;
+        return $this;
     }
 
     /**
@@ -178,6 +202,12 @@ class RemoteStore implements StoreInterface
         $user = $this->services->get('Omeka\AuthenticationService')->getIdentity();
         return $this->signatures[$storagePath] = $this->signer
             ->sign($storagePath, null, $user ? (int) $user->getId() : 0);
+    }
+
+    protected function accessUri(string $storagePath): string
+    {
+        return $this->baseUrl() . '/access/files/'
+            . implode('/', array_map('rawurlencode', explode('/', $storagePath)));
     }
 
     protected function protectedTypes(): array
