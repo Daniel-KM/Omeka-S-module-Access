@@ -23,6 +23,12 @@ class FileSignature
     public const QUERY_ARG = 'access_signature';
 
     /**
+     * Name of the argument of the url that contains the encrypted uri of the
+     * file in a remote store.
+     */
+    public const SOURCE_ARG = 'access_source';
+
+    /**
      * Validity of a signature, in hours. The expiry is rounded to the hour, so
      * the urls remain stable during one hour and valid one hour at least.
      */
@@ -109,6 +115,46 @@ class FileSignature
     }
 
     /**
+     * Encrypt the uri of a file in a remote store, so it is not disclosed.
+     */
+    public function encryptSource(string $path, string $uri): string
+    {
+        // The nonce derives from the content, so the url of a file is stable
+        // and can be cached by the browser.
+        $plain = $path . "\n" . $uri;
+        $nonce = substr(hash_hmac('sha256', $plain, $this->sourceKey(), true), 0, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
+        return sodium_bin2base64(
+            $nonce . sodium_crypto_secretbox($plain, $nonce, $this->sourceKey()),
+            SODIUM_BASE64_VARIANT_URLSAFE_NO_PADDING
+        );
+    }
+
+    /**
+     * Get the uri of a file in a remote store, only for its own path.
+     */
+    public function decryptSource(string $path, string $source): ?string
+    {
+        try {
+            $data = sodium_base642bin($source, SODIUM_BASE64_VARIANT_URLSAFE_NO_PADDING);
+        } catch (\SodiumException $e) {
+            return null;
+        }
+        if (strlen($data) <= SODIUM_CRYPTO_SECRETBOX_NONCEBYTES) {
+            return null;
+        }
+        $plain = sodium_crypto_secretbox_open(
+            substr($data, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES),
+            substr($data, 0, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES),
+            $this->sourceKey()
+        );
+        if ($plain === false) {
+            return null;
+        }
+        [$sourcePath, $uri] = array_pad(explode("\n", $plain, 2), 2, '');
+        return hash_equals($path, $sourcePath) && preg_match('~^https?://~i', $uri) ? $uri : null;
+    }
+
+    /**
      * Get the user a signature was created for, or 0 for a visitor.
      */
     public static function userId(string $signature): int
@@ -133,6 +179,11 @@ class FileSignature
         $filename = (string) substr($path, (int) strpos($path, '/') + 1);
         $extension = pathinfo($filename, PATHINFO_EXTENSION);
         return strlen($extension) ? substr($filename, 0, -strlen($extension) - 1) : $filename;
+    }
+
+    protected function sourceKey(): string
+    {
+        return hash_hmac('sha256', 'access-file-source', $this->key, true);
     }
 
     protected function hash(string $path, int $expires, int $userId): string

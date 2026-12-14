@@ -60,6 +60,92 @@ $omekaPath ??= dirname(__DIR__, 4);
 
 require_once dirname(__DIR__, 2) . '/src/Stdlib/FileSignature.php';
 
+/**
+ * Relay a file of a remote store, or return false when it cannot be read.
+ *
+ * @see \Access\Controller\AccessFileController::sendRemoteFile()
+ */
+function sendRemoteFile(string $uri, string $mediaType, string $signature): bool
+{
+    $requestHeaders = empty($_SERVER['HTTP_RANGE']) ? [] : ['Range: ' . $_SERVER['HTTP_RANGE']];
+    $rawHeaders = [];
+    $isStarted = null;
+
+    $start = function () use (&$rawHeaders, $mediaType, $signature): bool {
+        $status = 0;
+        $headers = [];
+        foreach ($rawHeaders as $line) {
+            if (preg_match('~^HTTP/\S+\s+(\d{3})~', $line, $matches)) {
+                $status = (int) $matches[1];
+                $headers = [];
+            } elseif (strpos($line, ':') !== false) {
+                [$name, $value] = explode(':', $line, 2);
+                $headers[strtolower(trim($name))] = trim($value);
+            }
+        }
+        if ($status !== 200 && $status !== 206) {
+            return false;
+        }
+        http_response_code($status);
+        header('Content-Type: ' . $mediaType);
+        header('Accept-Ranges: bytes');
+        header('Cache-Control: private, max-age=' . \Access\Stdlib\FileSignature::cacheMaxAge($signature));
+        header('Omeka-S-Access-Status: signed');
+        foreach (['content-length' => 'Content-Length', 'content-range' => 'Content-Range', 'last-modified' => 'Last-Modified'] as $key => $name) {
+            if (isset($headers[$key])) {
+                header($name . ': ' . $headers[$key]);
+            }
+        }
+        while (ob_get_level()) {
+            ob_end_clean();
+        }
+        set_time_limit(0);
+        return true;
+    };
+
+    if (ini_get('allow_url_fopen')) {
+        $context = stream_context_create(['http' => ['header' => $requestHeaders, 'ignore_errors' => true, 'follow_location' => 1]]);
+        $fp = @fopen($uri, 'rb', false, $context);
+        $rawHeaders = $http_response_header ?? [];
+        $isStarted = $fp && $start();
+        while ($isStarted && !feof($fp) && connection_status() === CONNECTION_NORMAL) {
+            echo fread($fp, 1024 * 64);
+            flush();
+        }
+        if ($fp) {
+            fclose($fp);
+        }
+        return $isStarted;
+    }
+
+    if (!function_exists('curl_init')) {
+        return false;
+    }
+    $curl = curl_init($uri);
+    curl_setopt_array($curl, [
+        CURLOPT_HTTPHEADER => $requestHeaders,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_HEADERFUNCTION => function ($curl, string $line) use (&$rawHeaders): int {
+            if (trim($line) !== '') {
+                $rawHeaders[] = trim($line);
+            }
+            return strlen($line);
+        },
+        CURLOPT_WRITEFUNCTION => function ($curl, string $data) use (&$isStarted, $start): int {
+            $isStarted ??= $start();
+            if (!$isStarted || connection_status() !== CONNECTION_NORMAL) {
+                return 0;
+            }
+            echo $data;
+            flush();
+            return strlen($data);
+        },
+    ]);
+    curl_exec($curl);
+    curl_close($curl);
+    return (bool) ($isStarted ?? $start());
+}
+
 $mediaTypes = [
     'avif' => 'image/avif',
     'gif' => 'image/gif',
@@ -80,9 +166,21 @@ if (!preg_match('~^[a-zA-Z0-9][-a-zA-Z0-9]*/[^\0]+$~', $path)
     || !isset($mediaTypes[$extension])
     || !$signer
     || !$signer->isValid($path, $signature)
-    || !is_file($filepath)
-    || !is_readable($filepath)
 ) {
+    omekaIndex($omekaPath);
+    exit;
+}
+
+// The file of a remote store is relayed, its uri being encrypted in the url.
+if (!is_file($filepath)) {
+    $source = $signer->decryptSource($path, (string) ($_GET[\Access\Stdlib\FileSignature::SOURCE_ARG] ?? ''));
+    if ($source === null || !sendRemoteFile($source, $mediaTypes[$extension], $signature)) {
+        omekaIndex($omekaPath);
+    }
+    exit;
+}
+
+if (!is_readable($filepath)) {
     omekaIndex($omekaPath);
     exit;
 }

@@ -92,23 +92,31 @@ class RemoteStore implements StoreInterface
         if ($this->stableUris) {
             return $this->accessUri($storagePath);
         }
+
         // The signature allows the server, for example to create tiles, to get
         // the file for the current user, without its session.
         $signature = $this->signature($storagePath);
 
+        $uri = $this->accessUri($storagePath);
+        if ($signature === null) {
+            return $uri;
+        }
+        $uri .= '?' . FileSignature::QUERY_ARG . '=' . rawurlencode($signature);
+
         // An allowed thumbnail is not counted as a download, so it is sent by
-        // the store directly when its url expires, without starting Omeka.
-        if ($signature !== null && $type !== 'original') {
+        // the store directly when its url expires, else by the quick script of
+        // the module, without starting Omeka.
+        if ($type !== 'original') {
             $storeUri = (string) $this->store->getUri($storagePath);
             if (static::isSignedUri($storeUri)) {
                 return $storeUri;
             }
+            if (preg_match('~^https?://~i', $storeUri)) {
+                $uri .= '&' . FileSignature::SOURCE_ARG . '=' . $this->signer->encryptSource($storagePath, $storeUri);
+            }
         }
 
-        $uri = $this->accessUri($storagePath);
-        return $signature === null
-            ? $uri
-            : $uri . '?' . FileSignature::QUERY_ARG . '=' . rawurlencode($signature);
+        return $uri;
     }
 
     /**

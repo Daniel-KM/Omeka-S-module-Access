@@ -2448,7 +2448,7 @@ class Module extends AbstractModule
         return '# Module Access: protect files.' . "\n"
             . '# This rule is automatically managed by the module.' . "\n"
             . 'RewriteCond %{QUERY_STRING} (^|&)' . \Access\Stdlib\FileSignature::QUERY_ARG . '=' . "\n"
-            . 'RewriteRule "^files/(' . $typesPattern . ')/(.*)$" "' . $modulePath . '/data/scripts/file.php" [END,E=ACCESS_FILE:$1/$2]' . "\n"
+            . 'RewriteRule "^(?:access/)?files/(' . $typesPattern . ')/(.*)$" "' . $modulePath . '/data/scripts/file.php" [END,E=ACCESS_FILE:$1/$2]' . "\n"
             . 'RewriteRule "^files/(' . $typesPattern . ')/(.*)$" "access/files/$1/$2" [' . $flags . ']' . "\n"
             . '# /Module Access: protect files.';
     }
