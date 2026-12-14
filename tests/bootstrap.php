@@ -12,7 +12,7 @@
 require dirname(__DIR__, 3) . '/modules/Common/tests/Bootstrap.php';
 
 \CommonTest\Bootstrap::bootstrap(
-    ['Common', '?SpamGuard', 'Access', '?Guest', '?GuestPrivate', '?DigitalObject', '?DerivativeMedia'],
+    ['Common', '?SpamGuard', 'Access', '?Guest', '?GuestPrivate', '?DigitalObject', '?DerivativeMedia', '?NumericDataTypes', '?DataTypeEdtf'],
     'AccessTest',
     __DIR__ . '/AccessTest'
 );

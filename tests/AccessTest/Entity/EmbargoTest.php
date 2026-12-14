@@ -206,9 +206,10 @@ class EmbargoTest extends AbstractHttpControllerTestCase
     // ========================================================================
 
     /**
-     * Test that embargo bypass setting allows access to embargoed content.
+     * Test that embargo bypass reserves the embargoed content to users with
+     * rights: an anonymous visitor is still denied.
      */
-    public function testEmbargoBypassAllowsAccess(): void
+    public function testEmbargoBypassDeniesAnonymousAccess(): void
     {
         $hierarchy = $this->createResourceHierarchy([
             'item' => ['is_public' => true, 'access_level' => AccessStatus::FREE],
@@ -220,13 +221,13 @@ class EmbargoTest extends AbstractHttpControllerTestCase
             ],
         ]);
 
-        // Enable bypass.
+        $this->setAccessModes(['auth_any']);
         $this->setEmbargoBypass(true);
 
         $this->logout();
-        $this->assertMediaContentAllowed(
+        $this->assertMediaContentDenied(
             $hierarchy['media'],
-            'Media under embargo should be allowed when bypass is enabled'
+            'Media under embargo should be denied to anonymous even when bypass is enabled'
         );
     }
 
@@ -323,9 +324,10 @@ class EmbargoTest extends AbstractHttpControllerTestCase
     }
 
     /**
-     * Test that embargo bypass also works for guest users.
+     * Test that embargo bypass allows the users with rights on reserved
+     * content.
      */
-    public function testEmbargoBypassAllowsGuestAccess(): void
+    public function testEmbargoBypassAllowsUsersWithRights(): void
     {
         $hierarchy = $this->createResourceHierarchy([
             'item' => ['is_public' => true, 'access_level' => AccessStatus::FREE],
@@ -337,11 +339,18 @@ class EmbargoTest extends AbstractHttpControllerTestCase
             ],
         ]);
 
+        $this->setAccessModes(['auth_any']);
         $this->setEmbargoBypass(true);
         $this->loginAsGuest();
         $this->assertMediaContentAllowed(
             $hierarchy['media'],
-            'Guest should access embargoed content when bypass is enabled'
+            'A user with rights on reserved content should access embargoed content when bypass is enabled'
+        );
+
+        $this->setEmbargoBypass(false);
+        $this->assertMediaContentDenied(
+            $hierarchy['media'],
+            'A user with rights should not access embargoed content without bypass'
         );
     }
 
