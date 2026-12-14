@@ -52,6 +52,24 @@ specific derivative files instead original (for example a standard mp4 instead
 of a proprietary and unreadable Microsoft wmf). Note the paths should be added
 to the Apache config (htaccess).
 
+The files stored remotely by the modules [Amazon S3], [Any Cloud], Amazon S3
+Storage, S3 File Store or any other store of Omeka are protected too. The urls of the protected types
+point to the module, that checks the rights, then redirects to the url of the
+store when it is signed and expires (Amazon S3 with an expiration), or sends the
+file itself, so the url of the store is never disclosed. In that case, the php
+option `allow_url_fopen` or the php extension `curl` is required. When the store
+returns signed urls (module Amazon S3 with an expiration), the thumbnails (large,
+etc.) allowed to the current user point directly to the store, so they are sent
+without Omeka; the original files still go through the module, so they remain
+logged. Else the allowed thumbnails are relayed by the quick script of the module
+(see below), without starting Omeka, the uri of the store being encrypted in the
+url. The contents that are cached, like the manifests of the module Iiif Server,
+use urls of the module that do not expire. The urls of the files allowed to the
+current user are signed like the thumbnails (see below), so the modules that
+read the files on the server, like Image Server, get them without session. The store should not list its files
+publicly, and the files whose url was disclosed before should be renamed. With
+the module [Archive Repertory], the files should not keep their original names.
+
 ### Incompatibility
 
 Until version 3.4.16, the module was not compatible with module [Group].
@@ -81,7 +99,7 @@ The module includes a comprehensive test suite with unit and functional tests.
 Run them from the root of Omeka:
 
 ```sh
-vendor/bin/phpunit -c modules/Access/phpunit.xml
+vendor/bin/phpunit -c modules/Access/phpunit.xml --testdox
 ```
 
 ### Configuration of the web server
@@ -146,9 +164,11 @@ medias, sends hundreds of heavy requests. When Omeka renders a page, it already
 checks the rights of each thumbnail, so the module signs the url of the allowed
 thumbnails (argument `access_signature`). A light script sends the signed files
 without starting Omeka, in a few milliseconds instead of about 0.2 second. The
-signature is valid one or two days, specific to the file, and derives from the
-private config of the database. A request without a valid signature is checked
-by the module as usual.
+signature is valid one or two hours, specific to the file, and derives from the
+private config of the database. It is not checked against the database, so a
+file restricted later remains available with a signed url until its expiry. A
+signed file is cached privately one hour at most. A request without a valid
+signature is checked by the module as usual.
 
 Other comment lines may be added between the opening marker and the rule, for
 example to indicate that the rule is managed by a deployment tool (Ansible,
@@ -215,6 +235,10 @@ The small derivatives files (medium and square thumbnails), can be protected too
 but it is generally useless. Anyway, it depends on the original images.
 
 Don't forget to add derivative paths if you use module [Derivative Media].
+
+The thumbnail types added in the config (key `thumbnails/types` of the file
+`config/local.config.php`, for example `large_1600`) are listed with the
+standard ones and can be protected the same way.
 
 You can adapt `routes.ini` as you wish too, but this is useless in most cases.
 
@@ -429,6 +453,19 @@ chosen in the sub-section Access rights of the configuration form via the
   is recommended to create a custom vocab and to set the datatype as `customvocab:X`
   used via the resource templates to avoid errors in the values.
 
+When the properties, the labels or the data type of the level change, or when
+the property mode is enabled, the option "move the access statuses into the new
+properties" (checked by default) runs a task that reads the previous values and
+writes them into the new properties, with the format of the embargo (single
+property or start and end). With the module [Data Type Edtf], the embargo values
+use the data type "edtf", else "numeric" with the module [Numeric Datatypes],
+else "literal". The values of the new properties are replaced, so the move is
+skipped when a new property already has values: use properties dedicated to the
+access. The values of the previous properties are kept, unless the next option
+is checked. The task "Rebuild access index" has an option to copy the
+access statuses into the properties too; it does not update the statuses when
+the properties have no value while some resources have an access status.
+
 A public item can have a private media and vice-versa, so the access value may
 be set on the media; it can also be set on the item to manage all its media at
 once.
@@ -611,13 +648,22 @@ setting "embargo cascade" (off by default) makes it inherit item set > item >
 media like the level (run the Rebuild access index task after changing it).
 
 To create an embargo on a file, simply set the dates in the advanced tab or use
-properties `curation:start` and/or `curation:end`, or the ones specified in the
-config.
+the property `curation:embargo`, or the ones specified in the config.
+
+When the same property stores the start and the end, like `curation:embargo` by
+default, its value is an iso interval `start/end` (`2026-01-01/2027-12-31`), an
+open side being empty or `..` (`2026-01-01/..`), or a single date, that is the
+end of the embargo (`2027-12-31`). When two properties are used, for example
+`curation:start` and `curation:end`, each one stores its date.
 
 If you use a property to define the date of the embargo, it is recommended to
-use the datatype "numeric timestamp" from the module [Numeric Datatypes], but a
-literal is fine. The date must be an iso one (`2022-03-14`). A time can be set
-too (`2022-03-14T12:34:56`).
+use the datatypes "numeric timestamp" or "numeric interval" from the module
+[Numeric Datatypes], but a literal is fine. The date must be an iso one
+(`2022-03-14`). A time can be set too (`2022-03-14T12:34:56`). A partial date
+covers its whole period: the embargo `2027` starts on 2027-01-01 or ends on
+2027-12-31 at 23:59:59. With the module [Data Type Edtf], the values "edtf" can
+be uncertain, approximate or unspecified (`2027?`, `2027~`, `2027-XX`), a season
+or a set: the earliest date is used for the start and the latest for the end.
 
 **Important**: Generally, it is enough to set the embargo on the item. Set it on
 medias only when there are multiple medias with various status or date of
@@ -797,11 +843,15 @@ Copyright
 [Dynamic Item Sets]: https://gitlab.com/Daniel-KM/Omeka-S-module-DynamicItemSets
 [Blocks Disposition]: https://gitlab.com/Daniel-KM/Omeka-S-module-BlocksDisposition
 [Derivative Media]: https://gitlab.com/Daniel-KM/Omeka-S-module-DerivativeMedia
+[Amazon S3]: https://gitlab.com/Daniel-KM/Omeka-S-module-AmazonS3
+[Any Cloud]: https://github.com/HBLL-Collection-Development/omeka-s-any-cloud
+[Archive Repertory]: https://gitlab.com/Daniel-KM/Omeka-S-module-ArchiveRepertory
 [Group]: https://gitlab.com/Daniel-KM/Omeka-S-module-Group/-/releases
 [Contact Us]: https://gitlab.com/Daniel-KM/Omeka-S-module-ContactUs
 [CAS]: https://github.com/biblibre/Omeka-S-module-CAS
 [LDAP]: https://gitlab.com/Daniel-KM/Omeka-S-module-Ldap
 [Single Sign-On]: https://gitlab.com/Daniel-KM/Omeka-S-module-SingleSignOn
+[Data Type Edtf]: https://gitlab.com/Daniel-KM/Omeka-S-module-DataTypeEdtf
 [Numeric Datatypes]: https://github.com/omeka-s-modules/NumericDatatypes
 [Analytics]: https://gitlab.com/Daniel-KM/Omeka-S-module-Analytics
 [Statistics]: https://gitlab.com/Daniel-KM/Omeka-S-module-Statistics
