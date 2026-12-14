@@ -37,10 +37,10 @@ $entityManager = $services->get('Omeka\EntityManager');
 $config = $services->get('Config');
 $configLocal = require dirname(__DIR__, 2) . '/config/module.config.php';
 
-if (!method_exists($this, 'checkModuleActiveVersion') || !$this->checkModuleActiveVersion('Common', '3.4.96')) {
+if (!method_exists($this, 'checkModuleActiveVersion') || !$this->checkModuleActiveVersion('Common', '3.4.98')) {
     $message = new \Omeka\Stdlib\Message(
         $translate('The module %1$s should be upgraded to version %2$s or later.'), // @translate
-        'Common', '3.4.96'
+        'Common', '3.4.98'
     );
     $messenger->addError($message);
     throw new \Omeka\Module\Exception\ModuleCannotInstallException((string) $translate('Missing requirement. Unable to upgrade.')); // @translate
@@ -64,7 +64,10 @@ $dispatchJobDuringUpgrade = fn (string $jobClass, array $args = []): \Omeka\Enti
 // Several versions require a rebuild of the access statuses, that is dispatched
 // once at the end, so the jobs do not run concurrently on the same table.
 $rebuildReasons = [];
-$rebuildArgs = [];
+// The "set" columns already hold the current statuses, so the property values
+// are not read: they may lack the statuses copied from the item to its new
+// medias before version 3.4.45, that would be reset to free.
+$rebuildArgs = ['resync_properties' => false];
 
 if (version_compare((string) $oldVersion, '3.4.19', '<')) {
     // Update vocabulary via sql.
@@ -527,7 +530,7 @@ if (version_compare($oldVersion, '3.4.42', '<')) {
     );
     $messenger->addWarning($message);
 
-    $this->autoDetectTrustedProxy();
+    \Common\Stdlib\TrustedProxies::autoDetect($services);
 }
 
 if (version_compare($oldVersion, '3.4.44', '<')) {
@@ -768,12 +771,145 @@ if (version_compare((string) $oldVersion, '3.4.50', '<')) {
 }
 
 if (version_compare((string) $oldVersion, '3.4.52', '<')) {
-    // Add the rule of the signed thumbnails to the htaccess. The current types
-    // are read first, so the protection is never removed.
+    // Add the rule of the signed thumbnails and update the rule of the quick
+    // script, that relays the remote files too. The current types are read
+    // first, so the protection is never removed.
     $this->manageHtaccess();
     $htaccessTypes = $settings->get('access_htaccess_types') ?: [];
     if ($htaccessTypes) {
         $this->manageHtaccess($htaccessTypes);
+    }
+
+    // The vocabulary Curation has new properties and new comments.
+    $updated = $this->getManageModuleAndResources()->updateVocabularies(__NAMESPACE__);
+    if ($updated) {
+        $messenger->addSuccess(new PsrMessage(
+            'The vocabularies "{prefixes}" were updated.', // @translate
+            ['prefixes' => implode('", "', $updated)]
+        ));
+    }
+
+    // The module is not active during upgrade, so its wrapper is not set.
+    if (!$services->get('Omeka\File\Store') instanceof \Omeka\File\Store\Local) {
+        $messenger->addWarning(new PsrMessage(
+            'The protected files of the remote stores (Amazon S3, Any Cloud, etc.) are now sent by the module. They are protected only if the store does not list its files publicly and if their url was not disclosed before. With the module Archive Repertory, the files should not keep their original names.' // @translate
+        ));
+        if (!ini_get('allow_url_fopen') && !function_exists('curl_init')) {
+            $messenger->addError(new PsrMessage(
+                'The php option "allow_url_fopen" or the php extension "curl" is required to send the protected files of a remote store, unless the store returns signed urls.' // @translate
+            ));
+        }
+        // The classes of the module are not loaded during upgrade.
+        require_once dirname(__DIR__, 2) . '/src/File/Store/RemoteStore.php';
+        if (Module::hasGuessableRemoteFiles($services->get('Omeka\File\Store'), $services)) {
+            $messenger->addError(new PsrMessage(
+                'The files of the remote store are readable directly in the store by anybody who guesses their url, because they are not private and the module Archive Repertory keeps their original names: the reserved files are not protected. Set an expiration in the module Amazon S3 or Any Cloud to use private files and signed urls, or set Archive Repertory to hash the filenames.' // @translate
+            ));
+        }
+    }
+
+    // Repair the effects of the rebuilds of versions 3.4.45 to 3.4.51 in
+    // property mode.
+    $levelTerm = (string) $settings->get('access_property_level');
+    $levelPropertyId = $settings->get('access_property') && strpos($levelTerm, ':')
+        ? (int) $connection->executeQuery(
+            'SELECT `property`.`id` FROM `property` JOIN `vocabulary` ON `vocabulary`.`id` = `property`.`vocabulary_id` WHERE `vocabulary`.`prefix` = ? AND `property`.`local_name` = ?',
+            explode(':', $levelTerm, 2)
+        )->fetchOne()
+        : 0;
+
+    // A label shared by "reserved" and "protected" was mapped to "protected"
+    // by the rebuild, while the resource save maps it to "reserved".
+    $labels = $settings->get('access_property_levels') ?: [];
+    $sharedLabel = (string) ($labels['reserved'] ?? '');
+    if ($sharedLabel !== '' && (string) ($labels['protected'] ?? '') === $sharedLabel) {
+        $count = $levelPropertyId
+            ? $connection->executeStatement(
+                'UPDATE `access_status` SET `level_set` = ? WHERE `level_set` = ? AND `id` IN (SELECT `resource_id` FROM `value` WHERE `property_id` = ? AND `value` = ?)',
+                ['reserved', 'protected', $levelPropertyId, $sharedLabel]
+            )
+            : 0;
+        $labels['protected'] = 'protected';
+        $settings->set('access_property_levels', $labels);
+        $messenger->addWarning(new PsrMessage(
+            'The levels "reserved" and "protected" had the same label "{label}", so {count} resources were set "protected" by a previous upgrade and were no longer granted to the global modes (ip, sso, guest). They are "reserved" again and the label of the level "protected" is now "protected": check it in the config.', // @translate
+            ['label' => $sharedLabel, 'count' => $count]
+        ));
+        if ($count) {
+            $rebuildReasons[] = new PsrMessage(
+                'The resources set "protected" by mistake are "reserved" again.' // @translate
+            );
+        }
+    }
+
+    // Before version 3.4.45, the embargo of an item was copied to its new
+    // medias, but not into their property values, so the rebuild removed it.
+    // When the embargo is bypassed, it only reserves the free medias.
+    if (!$settings->get('access_embargo_cascade')) {
+        $andFree = $settings->get('access_embargo_bypass') ? "AND `status_media`.`level` = 'free'" : '';
+        $mediaIds = $connection->executeQuery(
+            <<<SQL
+            SELECT `media`.`id`
+            FROM `media`
+            JOIN `access_status` `status_media` ON `status_media`.`id` = `media`.`id`
+            JOIN `access_status` `status_item` ON `status_item`.`id` = `media`.`item_id`
+            WHERE `status_item`.`embargo_end` > NOW()
+                AND (`status_media`.`embargo_end` IS NULL OR `status_media`.`embargo_end` < `status_item`.`embargo_end`)
+                $andFree
+            ORDER BY `media`.`id`
+            SQL
+        )->fetchFirstColumn();
+        if ($mediaIds) {
+            $messenger->addWarning(new PsrMessage(
+                '{count} medias are not under the embargo of their item, so their files may be available before its end (#{media_ids}). Before version 3.4.45, the embargo of an item was copied to its new medias. Enable the option "Cascade embargo dates" to apply the embargo of the items to their medias.', // @translate
+                ['count' => count($mediaIds), 'media_ids' => implode(', #', array_slice($mediaIds, 0, 100))]
+            ));
+        }
+    }
+
+    // The next rebuild with the properties will replace the levels that do
+    // not match the property values, for example the levels copied from an
+    // item to its new medias before version 3.4.45.
+    if ($levelPropertyId) {
+        $valueToLevel = [];
+        foreach ($labels as $level => $label) {
+            $valueToLevel[(string) $label] ??= $level;
+        }
+        $rows = $connection->executeQuery(
+            'SELECT `access_status`.`id`, `access_status`.`level_set`, `value`.`value` FROM `access_status` LEFT JOIN `value` ON `value`.`resource_id` = `access_status`.`id` AND `value`.`property_id` = ?',
+            [$levelPropertyId]
+        )->fetchAllAssociative();
+        // A resource may have multiple values: one matching value is enough.
+        $levelSets = [];
+        $propertyLevels = [];
+        foreach ($rows as $row) {
+            $levelSets[$row['id']] = $row['level_set'];
+            $propertyLevels[$row['id']][] = $valueToLevel[(string) $row['value']] ?? 'free';
+        }
+        $resourceIds = array_keys(array_filter(
+            $levelSets,
+            fn ($levelSet, $id) => !in_array($levelSet, $propertyLevels[$id], true),
+            ARRAY_FILTER_USE_BOTH
+        ));
+        if ($resourceIds) {
+            $messenger->addWarning(new PsrMessage(
+                '{count} resources have an access level that does not match their access property (#{resource_ids}). The next rebuild of the access statuses from the properties will set the level of the property: check them first.', // @translate
+                ['count' => count($resourceIds), 'resource_ids' => implode(', #', array_slice($resourceIds, 0, 100))]
+            ));
+        }
+    }
+
+    // The properties are unused without the property mode, so set the new
+    // default; when the mode is enabled, the statuses are copied into it.
+    if (!$settings->get('access_property')) {
+        $settings->set('access_property_embargo_start', 'curation:embargo');
+        $settings->set('access_property_embargo_end', 'curation:embargo');
+    } elseif ($settings->get('access_property_embargo_start') !== 'curation:embargo'
+        || $settings->get('access_property_embargo_end') !== 'curation:embargo'
+    ) {
+        $messenger->addWarning(new PsrMessage(
+            'It is now recommended to use the dedicated property "curation:embargo" for the embargo.' // @translate
+        ));
     }
 }
 

@@ -63,7 +63,7 @@ if (version_compare((string) $oldVersion, '3.3.0.7', '<')) {
 }
 
 if (version_compare((string) $oldVersion, '3.3.0.11', '<')) {
-    require __DIR__ . '/upgrade_vocabulary.php';
+    $this->getManageModuleAndResources()->updateVocabularies(__NAMESPACE__);
 }
 
 if (version_compare((string) $oldVersion, '3.3.0.12', '<')) {
@@ -193,9 +193,7 @@ if (version_compare((string) $oldVersion, '3.4.0.15', '<')) {
 }
 
 if (version_compare((string) $oldVersion, '3.4.16', '<')) {
-    /** @var bool $skipMessage */
-    $skipMessage = true;
-    require __DIR__ . '/upgrade_vocabulary.php';
+    $this->getManageModuleAndResources()->updateVocabularies(__NAMESPACE__);
 }
 
 if (version_compare((string) $oldVersion, '3.4.17', '<')) {
