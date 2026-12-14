@@ -165,8 +165,7 @@ class RemoteStore implements StoreInterface
             return null;
         }
 
-        return $this->signatures[$storagePath] = $this->signer
-            ->sign($storagePath, null, \Access\Module::fileState($media, $this->services));
+        return $this->signatures[$storagePath] = $this->signer->sign($storagePath);
     }
 
     protected function protectedTypes(): array

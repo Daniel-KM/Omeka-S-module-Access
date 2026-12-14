@@ -60,31 +60,6 @@ $omekaPath ??= dirname(__DIR__, 4);
 
 require_once dirname(__DIR__, 2) . '/src/Stdlib/FileSignature.php';
 
-/**
- * Get the state of a file from the database, or null on error.
- *
- * @see \Access\Stdlib\FileSignature::STATE_SQL
- */
-function accessFileState(string $omekaPath, string $path): ?string
-{
-    $ini = @parse_ini_file($omekaPath . '/config/database.ini');
-    if (!$ini) {
-        return null;
-    }
-    $dsn = empty($ini['unix_socket'])
-        ? 'mysql:host=' . ($ini['host'] ?? 'localhost') . (empty($ini['port']) ? '' : ';port=' . $ini['port'])
-        : 'mysql:unix_socket=' . $ini['unix_socket'];
-    $dsn .= ';dbname=' . ($ini['dbname'] ?? '') . ';charset=utf8mb4';
-    try {
-        $pdo = new PDO($dsn, (string) ($ini['user'] ?? ''), (string) ($ini['password'] ?? ''), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-        $statement = $pdo->prepare(\Access\Stdlib\FileSignature::STATE_SQL);
-        $statement->execute([\Access\Stdlib\FileSignature::storageId($path)]);
-        return \Access\Stdlib\FileSignature::stateFromRow($statement->fetch(PDO::FETCH_ASSOC) ?: null);
-    } catch (\Throwable $e) {
-        return null;
-    }
-}
-
 $mediaTypes = [
     'avif' => 'image/avif',
     'gif' => 'image/gif',
@@ -104,11 +79,9 @@ if (!preg_match('~^[a-zA-Z0-9][-a-zA-Z0-9]*/[^\0]+$~', $path)
     || strpos($path, '..') !== false
     || !isset($mediaTypes[$extension])
     || !$signer
+    || !$signer->isValid($path, $signature)
     || !is_file($filepath)
     || !is_readable($filepath)
-    // The state is read last, because it requires the database.
-    || ($state = accessFileState($omekaPath, $path)) === null
-    || !$signer->isValid($path, $signature, null, $state)
 ) {
     omekaIndex($omekaPath);
     exit;

@@ -34,21 +34,6 @@ class FileSignature
     public const CACHE_MAX_AGE = 3600;
 
     /**
-     * Query of the state of a file, whose change invalidates its signatures.
-     *
-     * The argument is the storage id of the media.
-     */
-    public const STATE_SQL = <<<'SQL'
-        SELECT `s`.`level`, `s`.`embargo_start`, `s`.`embargo_end`, `r`.`is_public` AS `media_public`, `ri`.`is_public` AS `item_public`
-        FROM `media` `m`
-        JOIN `resource` `r` ON `r`.`id` = `m`.`id`
-        JOIN `resource` `ri` ON `ri`.`id` = `m`.`item_id`
-        LEFT JOIN `access_status` `s` ON `s`.`id` = `m`.`id`
-        WHERE `m`.`storage_id` = ?
-        LIMIT 1
-        SQL;
-
-    /**
      * @var string
      */
     protected $key;
@@ -105,22 +90,19 @@ class FileSignature
 
     /**
      * Sign a path relative to the directory of the files, like "square/x.jpg".
-     *
-     * @param string $state The state of the file, so a signature is invalid as
-     *   soon as the file is restricted.
      */
-    public function sign(string $path, ?int $now = null, string $state = ''): string
+    public function sign(string $path, ?int $now = null): string
     {
         $expires = (intdiv($now ?? time(), 3600) + self::HOURS) * 3600;
-        return $expires . '.' . $this->hash($path, $expires, $state);
+        return $expires . '.' . $this->hash($path, $expires);
     }
 
-    public function isValid(string $path, string $signature, ?int $now = null, string $state = ''): bool
+    public function isValid(string $path, string $signature, ?int $now = null): bool
     {
         [$expires, $hash] = array_pad(explode('.', $signature, 2), 2, '');
         return ctype_digit($expires)
             && (int) $expires >= ($now ?? time())
-            && hash_equals($this->hash($path, (int) $expires, $state), $hash);
+            && hash_equals($this->hash($path, (int) $expires), $hash);
     }
 
     /**
@@ -142,37 +124,8 @@ class FileSignature
         return strlen($extension) ? substr($filename, 0, -strlen($extension) - 1) : $filename;
     }
 
-    /**
-     * Get the state of a file from the row of the query STATE_SQL.
-     */
-    public static function stateFromRow($row): string
+    protected function hash(string $path, int $expires): string
     {
-        if (!is_array($row)) {
-            return '';
-        }
-        return static::state(
-            (string) $row['level'],
-            $row['embargo_start'] ? (string) $row['embargo_start'] : null,
-            $row['embargo_end'] ? (string) $row['embargo_end'] : null,
-            (bool) $row['media_public'],
-            (bool) $row['item_public']
-        );
-    }
-
-    /**
-     * Get the state of a file, with the dates formatted like the database.
-     *
-     * @param \DateTimeInterface|string|null $embargoStart
-     * @param \DateTimeInterface|string|null $embargoEnd
-     */
-    public static function state(string $level, $embargoStart, $embargoEnd, bool $mediaPublic, bool $itemPublic): string
-    {
-        $date = fn ($value) => $value instanceof \DateTimeInterface ? $value->format('Y-m-d H:i:s') : (string) $value;
-        return implode('|', [$level, $date($embargoStart), $date($embargoEnd), (int) $mediaPublic, (int) $itemPublic]);
-    }
-
-    protected function hash(string $path, int $expires, string $state): string
-    {
-        return substr(hash_hmac('sha256', $path . '|' . $expires . '|' . $state, $this->key), 0, 32);
+        return substr(hash_hmac('sha256', $path . '|' . $expires, $this->key), 0, 32);
     }
 }

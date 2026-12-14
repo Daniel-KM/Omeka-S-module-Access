@@ -114,8 +114,7 @@ class AccessFileController extends AbstractActionController
             return $this->notFound();
         }
 
-        // A valid signature was created for a user allowed to get the file, and
-        // the file was not restricted since.
+        // A valid signature was created for a user allowed to get the file.
         $media = $this->mediaFromSignature($storageType . '/' . $filename);
         if ($media) {
             $downloadFilename = $media->source() ? basename($media->source()) : basename($filepath);
@@ -379,7 +378,7 @@ class AccessFileController extends AbstractActionController
     }
 
     /**
-     * Get the media of a file whose signature is valid for its current state.
+     * Get the media of a file whose signature is valid.
      */
     protected function mediaFromSignature(string $path): ?MediaRepresentation
     {
@@ -391,12 +390,11 @@ class AccessFileController extends AbstractActionController
         if (!$signer) {
             return null;
         }
-        $storageId = FileSignature::storageId($path);
-        $row = $this->entityManager->getConnection()->fetchAssociative(FileSignature::STATE_SQL, [$storageId]);
-        if (!$row || !$signer->isValid($path, $signature, null, FileSignature::stateFromRow($row))) {
+        if (!$signer->isValid($path, $signature)) {
             return null;
         }
-        $media = $this->entityManager->getRepository(\Omeka\Entity\Media::class)->findOneBy(['storageId' => $storageId]);
+        $media = $this->entityManager->getRepository(\Omeka\Entity\Media::class)
+            ->findOneBy(['storageId' => FileSignature::storageId($path)]);
         if (!$media) {
             return null;
         }
